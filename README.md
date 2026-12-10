@@ -1,3 +1,9 @@
+---
+title: SmartFile
+sdk: docker
+app_port: 7860
+---
+
 # SmartFile
 
 SmartFile is a web app for working with documents: **compress** PDF/Word/Excel (3 levels), **convert** Word to PDF, Excel to PDF, JPG to PDF and PDF to Word, **OCR** scanned PDFs (English, Arabic, German), and a **PDF Editor** (organize pages, edit/add/erase text). Document processing runs in the browser; the Express backend handles authentication, roles, history and the PostgreSQL (Neon) database.
