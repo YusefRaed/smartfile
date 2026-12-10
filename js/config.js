@@ -1,0 +1,46 @@
+export const LIMITS = {
+  free: { maxMb: 10, history: 5, ocrPages: 10 },
+  vip: { maxMb: 25, history: null, ocrPages: 50 },
+};
+export const OPS = {
+  compress: { label: "Compress", inputs: ["pdf", "docx", "xlsx"] },
+  word_to_pdf: { label: "Word to PDF", inputs: ["docx"], out: "pdf" },
+  excel_to_pdf: { label: "Excel to PDF", inputs: ["xlsx"], out: "pdf" },
+  jpg_to_pdf: { label: "JPG to PDF", inputs: ["jpg", "jpeg"], out: "pdf" },
+  pdf_to_word: { label: "PDF to Word", inputs: ["pdf"], out: "docx" },
+  ocr: { label: "OCR (make scanned PDF searchable)", inputs: ["pdf"], out: "pdf" },
+  // Recorded by the PDF Editor page (not offered on the Operations page).
+  organize_pdf: { label: "PDF page organizer", inputs: ["pdf"], out: "pdf", hidden: true },
+  edit_pdf: { label: "PDF editor", inputs: ["pdf"], out: "pdf", hidden: true },
+};
+export const LEVELS = {
+  low: { quality: 0.8, maxDim: 2400 },
+  medium: { quality: 0.6, maxDim: 1600 },
+  high: { quality: 0.4, maxDim: 1100 },
+};
+export const OCR_LANGS = {
+  eng: "English",
+  ara: "Arabic",
+  deu: "German",
+  "eng+ara": "English + Arabic",
+  "eng+deu": "English + German",
+};
+export const MIME = {
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
+export const CATEGORIES = {
+  bug: "Bug / something is broken",
+  conversion: "Conversion or compression problem",
+  account: "Account or login",
+  vip: "VIP / payment",
+  other: "Other",
+};
+export const PLANS_SEED = [
+  { code: "monthly", name: "VIP Monthly", price_cents: 499, currency: "USD", duration_days: 30, is_active: true },
+  { code: "yearly", name: "VIP Yearly", price_cents: 4999, currency: "USD", duration_days: 365, is_active: true },
+];
+export const ACCESS_MINUTES = 30;
+export const REFRESH_DAYS = 7;
+export const ROLE_LABEL = { user: "FREE", vip: "VIP", admin: "ADMIN" };
