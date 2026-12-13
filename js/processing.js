@@ -1,3 +1,4 @@
+import { prepareForOcr, collectLines, paragraphsFromLines, addTextLayer } from "./ocrEngine.js";
 import { LEVELS } from "./config.js";
 import { buildImagePdf } from "./imagePdf.js";
 import { AppError, h, loadScript } from "./util.js";
@@ -608,19 +609,52 @@ export async function renderPage(page, dpi) {
   return { canvas, size: [base.width, base.height] };
 }
 
-const workers = new Map();
-export async function ocrWorker(lang) {
+const OCR_DPI = 300;
+const pools = new Map();
+const maxWorkers = () => Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 1));
+// Any Arabic choice also loads English, because Arabic documents nearly always contain Latin words and numbers.
+const ocrLangs = (lang) => {
+  const l = lang.split("+");
+  return l.includes("ara") ? ["ara", ...l.filter((x) => x !== "ara"), ...(l.includes("eng") ? [] : ["eng"])] : l;
+};
+
+export async function ocrWorkers(lang, n) {
   await loadScript("tesseract/tesseract.min.js");
-  if (!workers.has(lang)) {
-    const base = new URL("../libs/tesseract/", import.meta.url).href;
-    workers.set(lang, Tesseract.createWorker(lang.split("+"), 1, { workerPath: base + "worker.min.js", corePath: base, langPath: base + "lang", gzip: true, workerBlobURL: false }));
+  const langs = ocrLangs(lang), key = langs.join("+");
+  const pool = pools.get(key) || [];
+  pools.set(key, pool);
+  const base = new URL("../libs/tesseract/", import.meta.url).href;
+  while (pool.length < n) {
+    pool.push(Tesseract.createWorker(langs, 1, { workerPath: base + "worker.min.js", corePath: base, langPath: base + "lang", gzip: true, workerBlobURL: false })
+      .then(async (w) => { await w.setParameters({ preserve_interword_spaces: "1", user_defined_dpi: String(OCR_DPI) }); return w; }));
   }
-  return workers.get(lang);
+  try { return await Promise.all(pool.slice(0, n)); } catch (e) { pools.delete(key); throw e; }
 }
+export const ocrWorker = async (lang) => (await ocrWorkers(lang, 1))[0];
 export async function terminateWorkers() {
-  for (const p of workers.values()) (await p).terminate();
-  workers.clear();
+  for (const pool of pools.values()) for (const p of pool) (await p).terminate();
+  pools.clear();
 }
+
+// Reads the given pages in parallel. Each page is drawn at 300 dpi and cleaned first.
+async function recognizePages(src, indices, lang, handle, progress, label) {
+  const workers = await ocrWorkers(lang, Math.min(indices.length, maxWorkers()));
+  const results = new Map();
+  let next = 0, done = 0;
+  await Promise.all(workers.map(async (worker) => {
+    while (next < indices.length) {
+      const i = indices[next++];
+      const page = await src.getPage(i);
+      const { canvas, size } = await renderPage(page, OCR_DPI);
+      const prepared = prepareForOcr(canvas);
+      results.set(i, await handle(worker, { page, canvas, prepared, size, i }));
+      progress({ label: `${label} ${++done} of ${indices.length}`, fraction: done / indices.length });
+    }
+  }));
+  return results;
+}
+
+const pageText = async (page) => (await page.getTextContent()).items.map((t) => t.str).join("").trim();
 
 export async function ocrPdf(file, lang, maxPages, progress = noop) {
   await loadScript("pdf-lib.min.js");
@@ -628,31 +662,37 @@ export async function ocrPdf(file, lang, maxPages, progress = noop) {
   if (src.numPages > maxPages) throw new AppError(`This PDF has ${src.numPages} pages. OCR is limited to ${maxPages} pages on your plan.`);
   const { PDFDocument } = PDFLib;
   const original = await PDFDocument.load(new Uint8Array(await file.arrayBuffer()), { ignoreEncryption: true });
+  const needs = [];
+  for (let i = 1; i <= src.numPages; i++) if ((await pageText(await src.getPage(i))).length <= 20) needs.push(i);
+
+  const results = needs.length ? await recognizePages(src, needs, lang, async (worker, { page, canvas, prepared, size, i }) => {
+    const { data } = await worker.recognize(prepared, {}, { blocks: true, text: true });
+    const op = original.getPage(i - 1), mb = op.getMediaBox(), v = page.view;
+    // Normal pages keep their original content; only an invisible text layer is added.
+    const fast = page.rotate === 0 && op.getRotation().angle === 0 && Math.abs(v[0] - mb.x) < 1 && Math.abs(v[1] - mb.y) < 1 && Math.abs(v[2] - v[0] - mb.width) < 1 && Math.abs(v[3] - v[1] - mb.height) < 1;
+    const jpg = fast ? null : new Uint8Array(await (await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85))).arrayBuffer());
+    return { lines: collectLines(data), fast, jpg, size, mb, cw: canvas.width, ch: canvas.height };
+  }, progress, "OCR page") : new Map();
+
   const out = await PDFDocument.create();
-  const worker = await ocrWorker(lang);
-  let recognised = 0, skipped = 0;
+  let recognised = 0;
   for (let i = 1; i <= src.numPages; i++) {
-    progress({ label: `OCR page ${i} of ${src.numPages}`, fraction: (i - 1) / src.numPages });
-    const page = await src.getPage(i);
-    const text = (await page.getTextContent()).items.map((t) => t.str).join("").trim();
-    if (text.length > 20) {
+    const r = results.get(i);
+    if (!r) { const [copy] = await out.copyPages(original, [i - 1]); out.addPage(copy); continue; }
+    let page;
+    if (r.fast) {
       const [copy] = await out.copyPages(original, [i - 1]);
-      out.addPage(copy);
-      skipped++;
-      continue;
+      page = out.addPage(copy);
+      addTextLayer(PDFLib, out, page, r.lines, r.mb.width / r.cw, r.mb.height / r.ch, r.mb.x, r.mb.y, r.mb.height);
+    } else {
+      page = out.addPage(r.size);
+      page.drawImage(await out.embedJpg(r.jpg), { x: 0, y: 0, width: r.size[0], height: r.size[1] });
+      addTextLayer(PDFLib, out, page, r.lines, r.size[0] / r.cw, r.size[1] / r.ch, 0, 0, r.size[1]);
     }
-    const { canvas, size } = await renderPage(page, 200);
-    const jpg = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
-    const { data } = await worker.recognize(jpg, {}, { pdf: true });
-    const ocrDoc = await PDFDocument.load(new Uint8Array(data.pdf));
-    const [copy] = await out.copyPages(ocrDoc, [0]);
-    const { width, height } = copy.getSize();
-    copy.scaleContent(size[0] / width, size[1] / height);
-    copy.setSize(size[0], size[1]);
-    out.addPage(copy);
     recognised++;
   }
   progress({ label: "Saving", fraction: 1 });
+  const skipped = src.numPages - recognised;
   return { blob: new Blob([await out.save()], { type: "application/pdf" }), note: `OCR finished. ${recognised} page(s) recognised` + (skipped ? `, ${skipped} already had text.` : ".") };
 }
 
@@ -683,7 +723,8 @@ function pageParagraphs(items) {
 }
 
 const xmlEscape = (s) => s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const isRtl = (s) => (s.match(/[\u0590-\u08FF]/g) || []).length > s.length / 3;
+const AR = "[\\u0590-\\u08FF\\uFB1D-\\uFDFF\\uFE70-\\uFEFF]";
+const ARABIC_RUN = new RegExp(`(${AR}+(?:[\\s.,:;!?()"'\\-\\u060C\\u061B\\u061F0-9\\u0660-\\u0669]*${AR}+)*)`);
 
 export async function buildDocx(pages) {
   await loadScript("jszip.min.js");
@@ -695,8 +736,14 @@ export async function buildDocx(pages) {
     for (const p of paras) {
       const heading = p.size >= median * 1.25;
       const half = Math.max(16, Math.min(72, Math.round((heading ? p.size : Math.max(p.size, 10)) * 2)));
-      const rtl = isRtl(p.text);
-      body += `<w:p><w:pPr>${rtl ? "<w:bidi/>" : ""}<w:spacing w:after="120"/></w:pPr><w:r><w:rPr>${heading ? "<w:b/>" : ""}${rtl ? "<w:rtl/>" : ""}<w:sz w:val="${half}"/></w:rPr><w:t xml:space="preserve">${xmlEscape(p.text)}</w:t></w:r></w:p>`;
+      // Direction follows the first letter; Arabic stretches become their own right-to-left runs.
+      const rtl = /[A-Za-z\u0590-\u08FF\uFB1D-\uFEFF]/.exec(p.text)?.[0].search(/[A-Za-z]/) === -1;
+      const runs = p.text.split(ARABIC_RUN).map((t, k) => {
+        if (!t) return "";
+        const ar = k % 2 === 1;
+        return `<w:r><w:rPr>${heading ? "<w:b/><w:bCs/>" : ""}${ar ? '<w:rFonts w:cs="Arial"/><w:rtl/>' : ""}<w:sz w:val="${half}"/><w:szCs w:val="${half}"/>${ar ? '<w:lang w:bidi="ar-SA"/>' : ""}</w:rPr><w:t xml:space="preserve">${xmlEscape(t)}</w:t></w:r>`;
+      }).join("");
+      body += `<w:p><w:pPr>${rtl ? "<w:bidi/>" : ""}<w:spacing w:after="120"/></w:pPr>${runs}</w:p>`;
     }
   });
   const zip = new JSZip();
@@ -708,24 +755,22 @@ export async function buildDocx(pages) {
 
 export async function pdfToWord(file, lang, progress = noop) {
   const src = await openPdf(file);
-  const pages = [];
-  let ocrPages = 0;
+  const pages = new Array(src.numPages), needs = [];
   for (let i = 1; i <= src.numPages; i++) {
     progress({ label: `Reading page ${i} of ${src.numPages}`, fraction: (i - 1) / src.numPages });
-    const page = await src.getPage(i);
-    let paras = pageParagraphs((await page.getTextContent()).items);
-    if (paras.map((p) => p.text).join("").length < 20) {
-      progress({ label: `Page ${i} has no text, running OCR`, fraction: (i - 1) / src.numPages });
-      const { canvas } = await renderPage(page, 200);
-      const jpg = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
-      const { data } = await (await ocrWorker(lang)).recognize(jpg);
-      paras = data.text.split(/\n\s*\n/).map((t) => ({ text: t.replace(/\s*\n\s*/g, " ").trim(), size: 11 })).filter((p) => p.text);
-      ocrPages++;
-    }
-    pages.push(paras);
+    const paras = pageParagraphs((await (await src.getPage(i)).getTextContent()).items);
+    if (paras.map((p) => p.text).join("").length < 20) needs.push(i); else pages[i - 1] = paras;
+  }
+  if (needs.length) {
+    const texts = await recognizePages(src, needs, lang, async (worker, { prepared }) => {
+      const { data } = await worker.recognize(prepared, {}, { blocks: true, text: true });
+      const lines = collectLines(data);
+      return lines.length ? paragraphsFromLines(lines) : data.text.split(/\n\s*\n/).map((t) => ({ text: t.replace(/\s*\n\s*/g, " ").trim(), size: 11 })).filter((p) => p.text);
+    }, progress, "Scanned page");
+    for (const [i, paras] of texts) pages[i - 1] = paras;
   }
   if (!pages.flat().length) throw new AppError("No text could be found in this PDF.");
-  return { blob: await buildDocx(pages), note: ocrPages ? `Converted. ${ocrPages} scanned page(s) were read with OCR.` : "Converted successfully (text only, layout is simplified)." };
+  return { blob: await buildDocx(pages), note: needs.length ? `Converted. ${needs.length} scanned page(s) were read with OCR.` : "Converted successfully (text only, layout is simplified)." };
 }
 
 export async function run(op, file, { level = "medium", lang = "eng", maxOcrPages = 10 } = {}, progress = noop) {
