@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupTextLines, classifyFont, fitFactor, standardFontName } from '../js/pdfTools.js';
+import { groupTextLines, classifyFont, fitFactor, standardFontName, snapToText, imageBoxes } from '../js/pdfTools.js';
 import { OPS, LEVELS, OCR_LANGS } from '../js/config.js';
 import { JOB_OPS, COMPRESS_LEVELS, OCR_LANGS as SERVER_OCR } from '../server/validators.js';
 
@@ -62,4 +62,33 @@ test('groupTextLines uses the longest run for the line font and size', () => {
   const [line] = groupTextLines([big, tiny]);
   assert.equal(line.size, 20);
   assert.equal(line.font, 'f1');
+});
+
+// ----- highlight snapping and picture detection -----
+test('snapToText snaps a rough drag to the covered text line and trims it to the text width', () => {
+  const lines = [{ x: 50, y: 700, size: 12, width: 200 }, { x: 50, y: 680, size: 12, width: 120 }];
+  const r = snapToText({ x: 40, y: 698, w: 400, h: 10 }, lines);
+  assert.equal(r.x, 50);
+  assert.equal(r.w, 200);
+  assert.ok(r.y < 700 && r.y + r.h > 700);
+  assert.ok(r.y + r.h < 715); // does not grab the line below or above
+});
+test('snapToText leaves the rectangle alone when no text is under it', () => {
+  const rect = { x: 10, y: 10, w: 30, h: 12 };
+  assert.equal(snapToText(rect, [{ x: 50, y: 700, size: 12, width: 200 }]), rect);
+  assert.equal(snapToText(rect, []), rect);
+});
+const PDFOPS = { save: 1, restore: 2, transform: 3, paintImageXObject: 4, paintFormXObjectBegin: 5, paintFormXObjectEnd: 6 };
+const list = (...ops) => ({ fnArray: ops.map((o) => o[0]), argsArray: ops.map((o) => o[1]) });
+test('imageBoxes finds a picture from the transform that is active when it is painted', () => {
+  const boxes = imageBoxes(list([PDFOPS.save], [PDFOPS.transform, [200, 0, 0, 100, 50, 300]], [PDFOPS.paintImageXObject, ['img1']], [PDFOPS.restore]), PDFOPS);
+  assert.deepEqual(boxes, [{ x: 50, y: 300, w: 200, h: 100 }]);
+});
+test('imageBoxes follows nested transforms, restores state and ignores tiny or repeated images', () => {
+  const boxes = imageBoxes(list(
+    [PDFOPS.save], [PDFOPS.transform, [2, 0, 0, 2, 10, 10]], [PDFOPS.transform, [30, 0, 0, 20, 5, 5]], [PDFOPS.paintImageXObject, ['a']], [PDFOPS.restore],
+    [PDFOPS.save], [PDFOPS.transform, [3, 0, 0, 3, 0, 0]], [PDFOPS.paintImageXObject, ['tiny']], [PDFOPS.restore],
+    [PDFOPS.paintFormXObjectBegin, [[1, 0, 0, 1, 100, 100], null]], [PDFOPS.transform, [40, 0, 0, 40, 0, 0]], [PDFOPS.paintImageXObject, ['b']], [PDFOPS.paintImageXObject, ['b']], [PDFOPS.paintFormXObjectEnd],
+  ), PDFOPS);
+  assert.deepEqual(boxes, [{ x: 20, y: 20, w: 60, h: 40 }, { x: 100, y: 100, w: 40, h: 40 }]);
 });

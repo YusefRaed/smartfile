@@ -71,6 +71,44 @@ export function fitFactor(originalWidth, measuredWidth) {
   return k >= 0.75 && k <= 1.3 ? k : 1;
 }
 
+// Snaps a dragged rectangle (PDF points, y up) to the text lines it covers, so highlights and underlines look tidy.
+export function snapToText(r, lines) {
+  let y0 = Infinity, y1 = -Infinity, x0 = Infinity, x1 = -Infinity;
+  for (const l of lines || []) {
+    const ly0 = l.y - l.size * 0.22, ly1 = l.y + l.size * 0.85;
+    const xo = Math.min(r.x + r.w, l.x + l.width) - Math.max(r.x, l.x);
+    const yo = Math.min(r.y + r.h, ly1) - Math.max(r.y, ly0);
+    if (xo > 0 && yo > (ly1 - ly0) * 0.35) { y0 = Math.min(y0, ly0); y1 = Math.max(y1, ly1); x0 = Math.min(x0, l.x); x1 = Math.max(x1, l.x + l.width); }
+  }
+  if (y0 === Infinity) return r;
+  const left = Math.max(r.x, x0), right = Math.min(r.x + r.w, x1);
+  return { ...r, x: left, w: Math.max(1, right - left), y: y0, h: y1 - y0 };
+}
+
+// Finds where pictures are drawn on a page from pdf.js' operator list (PDF points, y up). OPS is pdfjs.OPS.
+export function imageBoxes(opList, OPS, min = 6) {
+  const fns = opList?.fnArray || [], args = opList?.argsArray || [];
+  const mul = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+  const paint = new Set(["paintImageXObject", "paintInlineImageXObject", "paintImageMaskXObject", "paintJpegXObject"].map((n) => OPS[n]).filter((v) => v !== undefined));
+  let m = [1, 0, 0, 1, 0, 0];
+  const stack = [], out = [];
+  for (let i = 0; i < fns.length; i++) {
+    const f = fns[i];
+    if (f === OPS.save) stack.push(m);
+    else if (f === OPS.restore) m = stack.pop() || m;
+    else if (f === OPS.transform) m = mul(m, args[i]);
+    else if (f === OPS.paintFormXObjectBegin) { stack.push(m); if (Array.isArray(args[i]?.[0])) m = mul(m, args[i][0]); }
+    else if (f === OPS.paintFormXObjectEnd) m = stack.pop() || m;
+    else if (paint.has(f)) {
+      const xs = [], ys = [];
+      for (const [u, v] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { xs.push(m[0] * u + m[2] * v + m[4]); ys.push(m[1] * u + m[3] * v + m[5]); }
+      const x = Math.min(...xs), y = Math.min(...ys), w = Math.max(...xs) - x, h = Math.max(...ys) - y;
+      if (w >= min && h >= min && !out.some((o) => Math.abs(o.x - x) < 1 && Math.abs(o.y - y) < 1 && Math.abs(o.w - w) < 1 && Math.abs(o.h - h) < 1)) out.push({ x, y, w, h });
+    }
+  }
+  return out;
+}
+
 const isRtl = (s) => /[\u0590-\u08FF]/.test(s);
 
 async function textAsImage(doc, text, size, color, o = {}) {
@@ -109,6 +147,48 @@ export async function exportOrganized(bytes, pages) {
   return new Blob([await out.save()], { type: "application/pdf" });
 }
 
+// Joins pages from several source PDFs. sources: Map(docId -> bytes); pages: [{ doc, src, rotation }] in final order.
+export async function exportMerged(sources, pages) {
+  await loadScript("pdf-lib.min.js");
+  const { PDFDocument, degrees } = PDFLib;
+  if (!pages.length) throw new AppError("The document needs at least one page.");
+  const loaded = new Map();
+  const out = await PDFDocument.create();
+  for (const p of pages) {
+    if (!loaded.has(p.doc)) loaded.set(p.doc, await PDFDocument.load(sources.get(p.doc), { updateMetadata: false }));
+    const [copy] = await out.copyPages(loaded.get(p.doc), [p.src]);
+    copy.setRotation(degrees((((copy.getRotation().angle + p.rotation) % 360) + 360) % 360));
+    out.addPage(copy);
+  }
+  return new Blob([await out.save()], { type: "application/pdf" });
+}
+
+// Writes a centered text watermark on every page. wm: { text, size, opacity, color:[r,g,b], angle }.
+export async function applyWatermark(bytes, wm) {
+  await loadScript("pdf-lib.min.js");
+  const { PDFDocument, StandardFonts, rgb, degrees } = PDFLib;
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  const font = await doc.embedFont(StandardFonts.HelveticaBold);
+  const text = String(wm.text || "").trim();
+  if (!text) return new Blob([bytes], { type: "application/pdf" });
+  let encodable = true;
+  try { font.encodeText(text); } catch { encodable = false; }
+  const img = encodable ? null : await textAsImage(doc, text, wm.size, wm.color, { b: true, fam: "sans" });
+  for (const page of doc.getPages()) {
+    const { width, height } = page.getSize();
+    const rot = page.getRotation().angle || 0;
+    const a = ((Number(wm.angle) || 0) + rot) * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a);
+    if (img) {
+      const cx = img.w / 2, cy = img.h / 2;
+      page.drawImage(img.img, { x: width / 2 - (cx * cos - cy * sin), y: height / 2 - (cx * sin + cy * cos), width: img.w, height: img.h, rotate: degrees(a * 180 / Math.PI), opacity: wm.opacity });
+    } else {
+      const w = font.widthOfTextAtSize(text, wm.size), cx = w / 2, cy = wm.size * 0.35;
+      page.drawText(text, { x: width / 2 - (cx * cos - cy * sin), y: height / 2 - (cx * sin + cy * cos), size: wm.size, font, color: rgb(wm.color[0] / 255, wm.color[1] / 255, wm.color[2] / 255), opacity: wm.opacity, rotate: degrees(a * 180 / Math.PI) });
+    }
+  }
+  return new Blob([await doc.save()], { type: "application/pdf" });
+}
+
 // ---------- Text editor export ----------
 // byPage: { [pageIndex]: [ {type:"cover", x,y,w,h,color:[r,g,b]} | {type:"text", x,y,size,text,color:[r,g,b]} ] } in PDF points.
 export async function applyEdits(bytes, byPage, { flatten = false, progress = () => {} } = {}) {
@@ -142,6 +222,9 @@ export async function applyEdits(bytes, byPage, { flatten = false, progress = ()
       }
       if (!drawn) page.drawRectangle({ x: o.x, y: o.y, width: o.w, height: o.h, color: col(o.color), borderWidth: 0 });
     }
+    for (const o of ops.filter((x) => x.type === "mark" && x.kind === "highlight")) {
+      page.drawRectangle({ x: o.x, y: o.y, width: o.w, height: o.h, color: col(o.color), opacity: 0.45, blendMode: PDFLib.BlendMode.Multiply, borderWidth: 0 });
+    }
     for (const o of ops.filter((x) => x.type === "text")) {
       if (!o.text) continue;
       const font = await fontFor(o);
@@ -157,6 +240,16 @@ export async function applyEdits(bytes, byPage, { flatten = false, progress = ()
         const t = await textAsImage(doc, o.text, o.size, o.color, o);
         page.drawImage(t.img, { x: o.x, y: o.y - t.below, width: t.w * k, height: t.h });
       }
+    }
+    const stroke = (a, b, c, thickness, color) => page.drawLine({ start: { x: a[0], y: a[1] }, end: { x: b[0], y: b[1] }, thickness, color: col(color), lineCap: PDFLib.LineCapStyle.Round });
+    for (const o of ops.filter((x) => x.type === "ink")) {
+      const pts = o.pts || [];
+      if (pts.length === 1) stroke(pts[0], pts[0], null, o.width, o.color);
+      for (let i = 1; i < pts.length; i++) stroke(pts[i - 1], pts[i], null, o.width, o.color);
+    }
+    for (const o of ops.filter((x) => x.type === "mark" && x.kind !== "highlight")) {
+      const y = o.kind === "strike" ? o.y + o.h * 0.42 : o.y + o.h * 0.1;
+      stroke([o.x, y], [o.x + o.w, y], null, Math.max(0.8, o.h * 0.07), o.color);
     }
   }
   const edited = await doc.save();

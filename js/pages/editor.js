@@ -1,45 +1,124 @@
-// PDF Editor: page organizer (reorder, rotate, duplicate, delete) and text editor (change, add, erase).
-// Everything runs in the browser. Both tabs work on one "current document" that is rebuilt when changes are committed.
-import { h, $, fmtBytes, saveBlob } from "../util.js";
+// PDF Editor: organize pages across several PDFs, edit text, draw / highlight / underline / strike out,
+// delete pictures, compare before and after, and add a watermark. Everything runs in the browser.
+// Work is auto-saved in this browser (IndexedDB) until you download or close the file.
+import { h, $, fmtBytes, saveBlob, debounce, AppError } from "../util.js";
 import { initPage } from "../layout.js";
 import { me } from "../auth.js";
 import { recordJob } from "../jobs.js";
 import { alertBox } from "../ui.js";
-import { AppError } from "../util.js";
-import { validateFile, openPdf } from "../processing.js";
-import { createPages, movePage, duplicatePage, rotatePage, removePage, isChanged, luminance, nextKey } from "../pageOps.js";
-import { groupTextLines, exportOrganized, applyEdits, classifyFont, fitFactor, FONT_CSS } from "../pdfTools.js";
+import { validateFile, openPdf, pdfjs } from "../processing.js";
+import { createLanePages, totalPages, flatPages, movePageAcross, rotateLanePage, duplicateLanePage, removeLanePage, removeLane, lanesChanged, rebuildLanes, luminance, nextKey } from "../pageOps.js";
+import { groupTextLines, exportMerged, applyEdits, applyWatermark, classifyFont, fitFactor, snapToText, imageBoxes, FONT_CSS } from "../pdfTools.js";
 
 const user = await initPage({ access: "user" });
 const { limits } = await me(user);
 const MAX_PAGES = 300;
+const NS = "http://www.w3.org/2000/svg";
+const sv = (tag, attrs = {}) => { const el = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
+const stemOf = (name) => String(name || "document").replace(/\.[^.]+$/, "").slice(0, 80) || "document";
+const hexToRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
 // ----- state -----
-let file = null, bytes = null, pdf = null, pages = [], thumbs = new Map(), thumbQueue = Promise.resolve();
-let tab = "organize", editPage = 0, edits = {}, mode = "text", renderSeq = 0, changedAny = false, usedEdit = false, busy = false;
+// docs: every PDF that was opened or added. lanes: one row per PDF in the organizer, holding its pages (pages can be dragged between rows).
+// pdf / bytes: the first (after merging: the only) document, which the Edit tab works on.
+let docs = new Map(), lanes = [], docSeq = 0, laneSeq = 0, pdf = null, bytes = null, file = null;
+let thumbs = new Map(), thumbQueue = Promise.resolve();
+let tab = "organize", editPage = 0, edits = {}, mode = "text", renderSeq = 0, compare = false;
+let changedAny = false, usedEdit = false, mergedAny = false, busy = false, dirty = false, pendingSession = null;
+const wm = { text: "", size: 48, opacity: 0.2, color: "#888888", angle: 45 };
+const toolColors = { draw: "#111827", highlight: "#ffe14d", underline: "#dc2626", strike: "#dc2626" };
+let penWidthValue = 2;
+const MARKS = ["highlight", "underline", "strike"], DRAW_MODES = ["draw", ...MARKS];
 
 const messages = h("div");
 const say = (kind, text) => messages.replaceChildren(alertBox(kind, text));
 const root = h("div", { class: "card wide" });
+const syncMain = () => { const first = docs.values().next().value; pdf = first?.pdf ?? null; bytes = first?.bytes ?? null; };
+const newLane = (d) => ({ id: ++laneSeq, name: stemOf(d.name), pages: createLanePages(d.pdf.numPages, d.id) });
+const laneMeta = () => lanes.filter((l) => l.pages.length).map((l) => ({ id: l.id, name: l.name, count: l.pages.length }));
+function prune() {
+  const used = new Set(flatPages(lanes).map((p) => p.doc));
+  for (const id of [...docs.keys()]) if (!used.has(id)) docs.delete(id);
+  syncMain();
+}
+
+// ----- auto-save (browser only; cleared on Download or Close) -----
+const STORE = "session", sessionKey = `u${user?.id ?? user?.email ?? "me"}`;
+function idbStore(access, run) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("smartfile-editor", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(STORE);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction(STORE, access);
+      const req = run(tx.objectStore(STORE));
+      tx.oncomplete = () => { db.close(); resolve(req?.result); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  });
+}
+async function saveSession() {
+  if (!dirty || !docs.size || !file) return;
+  try {
+    await idbStore("readwrite", (s) => s.put({ v: 1, ts: Date.now(), name: file.name, docs: [...docs.values()].map((d) => ({ id: d.id, name: d.name, bytes: d.bytes })),
+      lanes, edits, tab, editPage, usedEdit, changedAny, mergedAny, wm: { ...wm }, laneSeq, docSeq }, sessionKey));
+  } catch { /* storage full or blocked: auto-save is best effort */ }
+}
+const scheduleSave = debounce(saveSession, 700);
+const markDirty = () => { dirty = true; scheduleSave(); };
+const clearSession = async () => { dirty = false; pendingSession = null; try { await idbStore("readwrite", (s) => s.delete(sessionKey)); } catch { /* ignore */ } };
+const readSession = async () => { try { const s = await idbStore("readonly", (st) => st.get(sessionKey)); return s?.v === 1 && s.docs?.length ? s : null; } catch { return null; } };
+
+async function restoreSession() {
+  const s = pendingSession;
+  if (!s) return;
+  say("info", "Restoring your work...");
+  try {
+    const loaded = new Map();
+    for (const d of s.docs) loaded.set(d.id, { id: d.id, name: d.name, bytes: d.bytes, pdf: await openPdf(new File([d.bytes], d.name, { type: "application/pdf" })) });
+    docs = loaded; syncMain();
+    file = new File([s.docs[0].bytes], s.name, { type: "application/pdf" });
+    lanes = s.lanes; edits = s.edits || {}; tab = s.tab || "organize"; editPage = Math.min(s.editPage || 0, pdf.numPages - 1);
+    usedEdit = !!s.usedEdit; changedAny = !!s.changedAny; mergedAny = !!s.mergedAny; Object.assign(wm, s.wm || {});
+    docSeq = Math.max(docSeq, s.docSeq || 0, ...loaded.keys()); laneSeq = Math.max(laneSeq, s.laneSeq || 0, ...lanes.map((l) => l.id));
+    thumbs = new Map(); thumbQueue = Promise.resolve(); pendingSession = null; dirty = true;
+    messages.replaceChildren();
+    renderShell();
+    say("success", "Your unsaved work was restored.");
+  } catch {
+    await clearSession();
+    say("error", "The saved work could not be restored.");
+    renderShell();
+  }
+}
 
 // ----- loading -----
 const picker = h("input", { id: "pdf-file", type: "file", accept: ".pdf,application/pdf", class: "visually-hidden" });
+const addPicker = h("input", { id: "add-pdf", type: "file", accept: ".pdf,application/pdf", multiple: true, class: "visually-hidden" });
 const dropTitle = h("strong", null, "Drop a PDF here");
 const dropzone = h("label", { class: "dropzone", for: "pdf-file" }, h("span", { class: "drop-icon", "aria-hidden": "true" }, "\u2191"), dropTitle, h("span", { class: "muted small" }, `or click to browse - up to ${limits.max_mb} MB`));
 picker.addEventListener("change", () => picker.files[0] && loadFile(picker.files[0]));
+addPicker.addEventListener("change", () => { const list = [...addPicker.files]; addPicker.value = ""; if (list.length) addFiles(list); });
 ["dragenter", "dragover"].forEach((t) => dropzone.addEventListener(t, (e) => { e.preventDefault(); dropzone.classList.add("over"); }));
 ["dragleave", "drop"].forEach((t) => dropzone.addEventListener(t, (e) => { e.preventDefault(); dropzone.classList.remove("over"); }));
 dropzone.addEventListener("drop", (e) => e.dataTransfer?.files?.[0] && loadFile(e.dataTransfer.files[0]));
 
+async function readDoc(f, already = 0) {
+  if (!/\.pdf$/i.test(f.name)) throw new AppError("Choose a PDF file (.pdf).");
+  await validateFile(f, "pdf", limits.max_mb * 1048576);
+  const doc = await openPdf(f);
+  if (already + doc.numPages > MAX_PAGES) throw new AppError(`That would make ${already + doc.numPages} pages. The editor supports up to ${MAX_PAGES}.`);
+  return { id: ++docSeq, name: f.name, bytes: new Uint8Array(await f.arrayBuffer()), pdf: doc };
+}
+
 async function loadFile(f) {
   say("info", "Opening PDF...");
   try {
-    if (!/\.pdf$/i.test(f.name)) throw new AppError("Choose a PDF file (.pdf).");
-    await validateFile(f, "pdf", limits.max_mb * 1048576);
-    const doc = await openPdf(f);
-    if (doc.numPages > MAX_PAGES) throw new AppError(`This PDF has ${doc.numPages} pages. The editor supports up to ${MAX_PAGES}.`);
-    file = f; pdf = doc; bytes = new Uint8Array(await f.arrayBuffer());
-    pages = createPages(doc.numPages); thumbs = new Map(); edits = {}; editPage = 0; tab = "organize"; changedAny = false; usedEdit = false;
+    const d = await readDoc(f);
+    await clearSession();
+    file = f; docs = new Map([[d.id, d]]); syncMain(); lanes = [newLane(d)];
+    thumbs = new Map(); thumbQueue = Promise.resolve(); edits = {}; editPage = 0; tab = "organize"; compare = false;
+    changedAny = false; usedEdit = false; mergedAny = false;
     messages.replaceChildren();
     renderShell();
   } catch (e) {
@@ -51,7 +130,7 @@ async function loadFile(f) {
 // ----- shared helpers -----
 function setBusy(on, label = "") {
   busy = on;
-  root.querySelectorAll("button, input").forEach((el) => { if (el !== picker) el.disabled = on || el.dataset.off === "1"; });
+  root.querySelectorAll("button, input").forEach((el) => { if (el !== picker && el !== addPicker) el.disabled = on || el.dataset.off === "1"; });
   if (on) say("info", label || "Working...");
 }
 const guard = (fn) => async (...a) => {
@@ -59,29 +138,49 @@ const guard = (fn) => async (...a) => {
   try { await fn(...a); } catch (e) { say("error", e.message || "Something went wrong."); } finally { if (busy) setBusy(false); }
 };
 
+const addFiles = guard(async (list) => {
+  setBusy(true, "Adding PDF...");
+  const names = [];
+  for (const f of list) {
+    const d = await readDoc(f, totalPages(lanes));
+    docs.set(d.id, d); lanes = [...lanes, newLane(d)]; names.push(f.name); mergedAny = true;
+  }
+  syncMain(); markDirty();
+  messages.replaceChildren();
+  renderShell();
+  say("success", `Added ${names.join(", ")}. Drag pages between the PDFs, then download one merged file.`);
+});
+
+// Rebuilds the working document from a finished blob. The lanes are kept (as page ranges of the new file).
 async function replaceDoc(blob, usedEditing) {
-  bytes = new Uint8Array(await blob.arrayBuffer());
-  pdf = await openPdf(new File([blob], file.name, { type: "application/pdf" }));
-  pages = createPages(pdf.numPages); thumbs = new Map(); thumbQueue = Promise.resolve(); edits = {};
-  editPage = Math.min(editPage, pdf.numPages - 1);
+  const nb = new Uint8Array(await blob.arrayBuffer());
+  const p = await openPdf(new File([blob], file.name, { type: "application/pdf" }));
+  const d = { id: ++docSeq, name: file.name, bytes: nb, pdf: p };
+  const meta = laneMeta();
+  docs = new Map([[d.id, d]]); syncMain();
+  lanes = rebuildLanes(meta, d.id);
+  thumbs = new Map(); thumbQueue = Promise.resolve(); edits = {};
+  editPage = Math.min(editPage, p.numPages - 1);
   changedAny = true; usedEdit = usedEdit || usedEditing;
+  markDirty();
 }
 async function commitOrganize() {
-  if (!isChanged(pages, pdf.numPages)) return;
+  if (!lanesChanged(lanes, docs.size, pdf?.numPages ?? 0)) return;
   setBusy(true, "Applying page changes...");
-  await replaceDoc(await exportOrganized(bytes, pages), false);
+  const sources = new Map([...docs].map(([id, d]) => [id, d.bytes]));
+  await replaceDoc(await exportMerged(sources, flatPages(lanes)), false);
 }
 async function commitEdits() {
   const ops = buildOps();
   if (!Object.keys(ops).length) return;
-  setBusy(true, "Applying text edits...");
+  setBusy(true, "Applying your edits...");
   await replaceDoc(await applyEdits(bytes, ops, { flatten: flattenBox.checked, progress: ({ label }) => label && say("info", label) }), true);
 }
 const commit = () => (tab === "edit" ? commitEdits() : commitOrganize());
 
 const switchTab = guard(async (t) => {
   if (t === tab) return;
-  await commit();
+  if (tab === "edit" || t === "edit") await commit();
   messages.replaceChildren();
   tab = t;
   renderShell();
@@ -89,23 +188,28 @@ const switchTab = guard(async (t) => {
 
 const download = guard(async () => {
   await commit();
-  if (!changedAny) return say("info", "No changes yet. Make an edit or change the page order first.");
-  const op = usedEdit ? "edit_pdf" : "organize_pdf";
-  const blob = new Blob([bytes], { type: "application/pdf" });
-  const stem = file.name.replace(/\.[^.]+$/, "").slice(0, 80) || "document";
-  saveBlob(blob, `${stem}-${usedEdit ? "edited" : "organized"}.pdf`);
+  const hasWm = wm.text.trim().length > 0;
+  if (!changedAny && !hasWm) return say("info", "No changes yet. Make an edit, change the page order, add a PDF or a watermark first.");
+  setBusy(true, "Preparing your PDF...");
+  let blob = new Blob([bytes], { type: "application/pdf" });
+  if (hasWm) blob = await applyWatermark(bytes, { ...wm, size: Number(wm.size) || 48, opacity: Number(wm.opacity) || 0.2, color: hexToRgb(wm.color) });
+  const edited = usedEdit || hasWm;
+  const op = edited ? "edit_pdf" : "organize_pdf";
+  saveBlob(blob, `${stemOf(file.name)}-${mergedAny ? "merged" : edited ? "edited" : "organized"}.pdf`);
+  await clearSession();
   try {
     await recordJob(user, file, op, blob);
-    say("success", `Downloaded (${fmtBytes(blob.size)}) and saved to your history.`);
+    say("success", `Downloaded (${fmtBytes(blob.size)}) and saved to your history. Your auto-saved copy was cleared.`);
   } catch (e) {
     say("info", `Downloaded (${fmtBytes(blob.size)}). It could not be saved to history: ${e.message}`);
   }
   renderShell();
 });
 
-const closeFile = () => {
+const closeFile = async () => {
   if (!confirm("Close this PDF? Unsaved changes will be lost.")) return;
-  file = pdf = bytes = null; pages = []; edits = {}; messages.replaceChildren(); picker.value = "";
+  docs = new Map(); lanes = []; pdf = bytes = file = null; edits = {}; compare = false; messages.replaceChildren(); picker.value = "";
+  await clearSession();
   renderShell();
 };
 
@@ -113,30 +217,43 @@ const closeFile = () => {
 const flattenBox = h("input", { type: "checkbox", id: "flatten" });
 
 function renderShell() {
-  if (!pdf) {
+  if (!docs.size) {
     root.replaceChildren(h("h2", null, "PDF Editor"),
-      h("p", { class: "muted" }, "Open a PDF to reorder, rotate, duplicate or delete pages, and to change, add or erase text. Your file stays in your browser."),
-      messages, dropzone, picker);
+      h("p", { class: "muted" }, "Open a PDF to reorder, rotate, duplicate or delete pages, merge other PDFs, edit text, draw, highlight, delete pictures and add a watermark. Your file stays in your browser."),
+      messages, pendingSession ? restoreBanner() : null, dropzone, picker);
     return;
   }
   const tabBtn = (key, label) => h("button", { type: "button", class: tab === key ? "on" : "", onclick: () => switchTab(key) }, label);
+  const n = totalPages(lanes);
+  const size = [...docs.values()].reduce((sum, d) => sum + d.bytes.length, 0);
   root.replaceChildren(
     h("div", { class: "editor-head" },
-      h("div", null, h("h2", null, "PDF Editor"), h("p", { class: "muted small" }, `${file.name} - ${pdf.numPages} page${pdf.numPages === 1 ? "" : "s"} - ${fmtBytes(file.size)}`)),
+      h("div", null, h("h2", null, "PDF Editor"), h("p", { class: "muted small" }, `${file.name}${lanes.length > 1 ? ` + ${lanes.length - 1} more PDF${lanes.length === 2 ? "" : "s"}` : ""} - ${n} page${n === 1 ? "" : "s"} - ${fmtBytes(size)}`)),
       h("div", { class: "editor-actions" },
         h("button", { type: "button", class: "sec", onclick: closeFile }, "Close"),
         h("button", { type: "button", id: "download", onclick: download }, "Download PDF"))),
-    h("div", { class: "tabs" }, tabBtn("organize", "Organize pages"), tabBtn("edit", "Edit text")),
+    h("div", { class: "tabs" }, tabBtn("organize", "Organize pages"), tabBtn("edit", "Edit & draw"), tabBtn("watermark", "Watermark")),
     messages,
-    tab === "organize" ? organizerView() : editView());
+    tab === "organize" ? organizerView() : tab === "edit" ? editView() : watermarkView());
   if (tab === "edit") renderEditPage();
 }
 
-// ----- organizer -----
-function getThumb(src) {
-  if (!thumbs.has(src)) {
-    thumbs.set(src, (thumbQueue = thumbQueue.then(async () => {
-      const page = await pdf.getPage(src + 1);
+function restoreBanner() {
+  const s = pendingSession;
+  return h("div", { class: "restore-note" },
+    h("span", null, `Unsaved work found: ${s.name}${s.docs.length > 1 ? ` + ${s.docs.length - 1} more` : ""}, saved ${new Date(s.ts).toLocaleString()}.`),
+    h("button", { type: "button", onclick: restoreSession }, "Restore"),
+    h("button", { type: "button", class: "sec", onclick: async () => { await clearSession(); renderShell(); } }, "Discard"));
+}
+
+// ----- organizer (one row per PDF, pages can be dragged between rows) -----
+function getThumb(docId, src) {
+  const k = `${docId}:${src}`;
+  if (!thumbs.has(k)) {
+    thumbs.set(k, (thumbQueue = thumbQueue.then(async () => {
+      const d = docs.get(docId);
+      if (!d) return "";
+      const page = await d.pdf.getPage(src + 1);
       const base = page.getViewport({ scale: 1 });
       const viewport = page.getViewport({ scale: 220 / Math.max(base.width, base.height) });
       const canvas = document.createElement("canvas");
@@ -145,40 +262,90 @@ function getThumb(src) {
       return canvas.toDataURL("image/jpeg", 0.75);
     }).catch(() => "")));
   }
-  return thumbs.get(src);
+  return thumbs.get(k);
 }
 
+let dragFrom = null; // { lane, index } of the page being dragged
 function organizerView() {
-  const grid = h("div", { class: "page-grid" });
-  let dragFrom = null;
-  const draw = () => {
-    grid.replaceChildren(...pages.map((p, i) => {
-      const img = h("img", { alt: `Page ${p.src + 1}`, draggable: "false", style: `transform:rotate(${p.rotation}deg)` });
-      getThumb(p.src).then((url) => { if (url) img.src = url; });
-      const act = (label, glyph, fn, disabled) => h("button", { type: "button", class: "sec icon", title: label, "aria-label": label, disabled, onclick: () => { pages = fn(); draw(); status(); } }, glyph);
-      return h("div", { class: "page-card", draggable: "true",
-        ondragstart: (e) => { dragFrom = i; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(i)); },
-        ondragover: (e) => { e.preventDefault(); e.currentTarget.classList.add("drop"); },
-        ondragleave: (e) => e.currentTarget.classList.remove("drop"),
-        ondrop: (e) => { e.preventDefault(); if (dragFrom !== null) { pages = movePage(pages, dragFrom, i); dragFrom = null; draw(); status(); } } },
-        h("div", { class: "thumb" }, img),
-        h("div", { class: "page-no" }, `Position ${i + 1}`, p.src !== i || p.rotation ? h("span", { class: "muted small" }, ` (page ${p.src + 1}${p.rotation ? `, ${p.rotation}\u00b0` : ""})`) : null),
-        h("div", { class: "page-tools" },
-          act("Move earlier", "\u25c0", () => movePage(pages, i, i - 1), i === 0),
-          act("Move later", "\u25b6", () => movePage(pages, i, i + 1), i === pages.length - 1),
-          act("Rotate left", "\u21ba", () => rotatePage(pages, i, -90)),
-          act("Rotate right", "\u21bb", () => rotatePage(pages, i, 90)),
-          act("Duplicate page", "\u29c9", () => duplicatePage(pages, i)),
-          act("Delete page", "\u2715", () => removePage(pages, i), pages.length <= 1)));
-    }));
-  };
+  const wrap = h("div", { class: "lanes" });
   const note = h("p", { class: "muted small" });
-  const status = () => { note.textContent = isChanged(pages, pdf.numPages) ? `${pages.length} page${pages.length === 1 ? "" : "s"} in the new document. Changes apply when you download or switch tabs.` : "Drag pages to reorder them, or use the buttons on each page."; };
-  draw(); status();
-  return h("div", null, note, grid);
+  const status = () => {
+    const n = totalPages(lanes);
+    note.textContent = lanesChanged(lanes, docs.size, pdf?.numPages ?? 0)
+      ? `${n} page${n === 1 ? "" : "s"} in the new document. Changes apply when you download or switch tabs.`
+      : "Drag pages to reorder them, or use the buttons on each page. Use Add PDF to merge more files.";
+  };
+  const redraw = () => { prune(); wrap.replaceChildren(...lanes.map(laneEl)); status(); markDirty(); };
+  const set = (next) => { lanes = next; redraw(); };
+
+  const cardEl = (p, li, i) => {
+    const img = h("img", { alt: `Page ${p.src + 1}`, draggable: "false", style: `transform:rotate(${p.rotation}deg)` });
+    getThumb(p.doc, p.src).then((url) => { if (url) img.src = url; });
+    const act = (label, glyph, fn, disabled) => h("button", { type: "button", class: "sec icon", title: label, "aria-label": label, disabled, onclick: () => set(fn()) }, glyph);
+    const at = (idx) => movePageAcross(lanes, { lane: li, index: i }, { lane: li, index: idx });
+    return h("div", { class: "page-card", draggable: "true", title: `${docs.get(p.doc)?.name || "PDF"} - page ${p.src + 1}`,
+      ondragstart: (e) => { dragFrom = { lane: li, index: i }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", `${li}:${i}`); },
+      ondragend: () => { dragFrom = null; },
+      ondragover: (e) => { if (!dragFrom) return; e.preventDefault(); e.currentTarget.classList.add("drop"); },
+      ondragleave: (e) => e.currentTarget.classList.remove("drop"),
+      ondrop: (e) => { e.preventDefault(); e.stopPropagation(); e.currentTarget.classList.remove("drop"); if (dragFrom) { const from = dragFrom; dragFrom = null; set(movePageAcross(lanes, from, { lane: li, index: i })); } } },
+      h("div", { class: "thumb" }, img),
+      h("div", { class: "page-no" }, `Position ${i + 1}`, p.src !== i || p.rotation ? h("span", { class: "muted small" }, ` (page ${p.src + 1}${p.rotation ? `, ${p.rotation}\u00b0` : ""})`) : null),
+      h("div", { class: "page-tools" },
+        act("Move earlier", "\u25c0", () => at(i - 1), i === 0),
+        act("Move later", "\u25b6", () => at(i + 1), i === lanes[li].pages.length - 1),
+        act("Rotate left", "\u21ba", () => rotateLanePage(lanes, li, i, -90)),
+        act("Rotate right", "\u21bb", () => rotateLanePage(lanes, li, i, 90)),
+        act("Duplicate page", "\u29c9", () => duplicateLanePage(lanes, li, i)),
+        act("Delete page", "\u2715", () => removeLanePage(lanes, li, i), totalPages(lanes) <= 1)));
+  };
+
+  const laneEl = (lane, li) => {
+    const grid = h("div", { class: "page-grid" }, lane.pages.length ? lane.pages.map((p, i) => cardEl(p, li, i)) : h("p", { class: "muted small lane-empty" }, "Empty. Drop pages here, or remove this PDF."));
+    grid.addEventListener("dragover", (e) => { if (dragFrom) e.preventDefault(); });
+    grid.addEventListener("drop", (e) => { if (!dragFrom) return; e.preventDefault(); const from = dragFrom; dragFrom = null; set(movePageAcross(lanes, from, { lane: li, index: lane.pages.length })); });
+    const removable = lanes.length > 1 && totalPages(lanes) > lane.pages.length;
+    return h("section", { class: "lane" },
+      h("div", { class: "lane-head" },
+        h("strong", null, lane.name), h("span", { class: "muted small" }, `${lane.pages.length} page${lane.pages.length === 1 ? "" : "s"}`),
+        lanes.length > 1 ? h("button", { type: "button", class: "sec", disabled: !removable, onclick: () => { if (confirm(`Remove "${lane.name}" and its pages from the result?`)) set(removeLane(lanes, li)); } }, "Remove this PDF") : null),
+      grid);
+  };
+
+  redraw();
+  return h("div", null,
+    h("div", { class: "organize-bar" }, note, h("button", { type: "button", id: "add-pdf-btn", onclick: () => addPicker.click() }, "+ Add PDF"), addPicker),
+    wrap);
 }
 
-// ----- text editor -----
+// ----- watermark -----
+function watermarkView() {
+  const text = h("input", { type: "text", id: "wm-text", maxlength: "60", placeholder: "e.g. CONFIDENTIAL", value: wm.text, "aria-label": "Watermark text" });
+  const size = h("input", { type: "number", id: "wm-size", min: "12", max: "200", step: "1", value: wm.size, "aria-label": "Watermark size" });
+  const opacity = h("input", { type: "range", id: "wm-opacity", min: "0.05", max: "0.8", step: "0.05", value: wm.opacity, "aria-label": "Watermark opacity" });
+  const color = h("input", { type: "color", id: "wm-color", value: wm.color, "aria-label": "Watermark color" });
+  const angle = h("select", { id: "wm-angle", "aria-label": "Watermark direction" }, [[45, "Diagonal"], [0, "Horizontal"], [90, "Vertical"]].map(([v, t]) => h("option", { value: v }, t)));
+  angle.value = String(wm.angle);
+  const sample = h("span", null);
+  const preview = h("div", { class: "wm-preview", "aria-label": "Watermark preview" }, sample);
+  const paint = () => {
+    sample.textContent = wm.text.trim() || "Your watermark";
+    Object.assign(sample.style, { fontSize: `${Math.max(10, Math.min(72, Number(wm.size) || 48) * 0.7)}px`, opacity: wm.text.trim() ? wm.opacity : 0.25, color: wm.color, transform: `rotate(${-wm.angle}deg)` });
+  };
+  const sync = () => { wm.text = text.value; wm.size = Math.max(12, Math.min(200, Number(size.value) || 48)); wm.opacity = Number(opacity.value); wm.color = color.value; wm.angle = Number(angle.value); paint(); markDirty(); };
+  [text, size, opacity, color, angle].forEach((el) => el.addEventListener("input", sync));
+  paint();
+  return h("div", null,
+    h("p", { class: "muted small" }, "A text watermark is added to every page when you download. Leave the text empty for no watermark."),
+    h("div", { class: "edit-toolbar wm-bar" },
+      h("label", { for: "wm-text" }, "Text"), text, h("label", { for: "wm-size" }, "Size"), size,
+      h("label", { for: "wm-opacity" }, "Opacity"), opacity, h("label", { for: "wm-color" }, "Color"), color,
+      h("label", { for: "wm-angle" }, "Direction"), angle,
+      h("button", { type: "button", class: "sec", onclick: () => { text.value = ""; sync(); } }, "Remove watermark")),
+    preview);
+}
+
+// ----- editor: text, drawing, pictures -----
 const modeBtn = (key, label) => h("button", { type: "button", class: `${mode === key ? "on" : "sec"} mode-btn`, "data-mode": key, onclick: () => { mode = key; renderShell(); } }, label);
 const sizeInput = h("input", { type: "number", id: "tsize", min: 4, max: 200, step: 0.5, value: 14, "aria-label": "Font size" });
 const colorInput = h("input", { type: "color", id: "tcolor", value: "#000000", "aria-label": "Text color" });
@@ -190,6 +357,10 @@ const findInput = h("input", { type: "text", id: "tfind", placeholder: "Find", "
 const replInput = h("input", { type: "text", id: "trepl", placeholder: "Replace with", "aria-label": "Replace with" });
 const zoomSel = h("select", { id: "tzoom", "aria-label": "Zoom" }, [[0.75, "75%"], [1, "100%"], [1.25, "125%"], [1.5, "150%"], [2, "200%"]].map(([v, t]) => h("option", { value: v }, t)));
 zoomSel.value = "1";
+const penColor = h("input", { type: "color", id: "pencolor", value: "#111827", "aria-label": "Pen color" });
+const penWidth = h("input", { type: "number", id: "penwidth", min: 0.5, max: 30, step: 0.5, value: 2, "aria-label": "Pen width" });
+penColor.addEventListener("input", () => { if (DRAW_MODES.includes(mode)) toolColors[mode] = penColor.value; });
+penWidth.addEventListener("input", () => { const v = Number(penWidth.value); if (v >= 0.5 && v <= 30) penWidthValue = v; });
 
 // Formatting bar: edits the focused text (or the defaults used for new text when nothing is focused).
 const defaults = { fam: "sans", b: false, i: false, size: 14, color: [0, 0, 0], k: 1 };
@@ -208,7 +379,7 @@ famSel.onchange = () => changeFmt({ fam: famSel.value });
 boldBtn.onclick = () => changeFmt({ b: !(target ? target.fmt : defaults).b });
 italicBtn.onclick = () => changeFmt({ i: !(target ? target.fmt : defaults).i });
 sizeInput.oninput = () => { const v = Number(sizeInput.value); if (v >= 4 && v <= 200) changeFmt({ size: v }); };
-colorInput.oninput = () => changeFmt({ color: [1, 3, 5].map((i) => parseInt(colorInput.value.slice(i, i + 2), 16)) });
+colorInput.oninput = () => changeFmt({ color: hexToRgb(colorInput.value) });
 
 const measure = document.createElement("canvas").getContext("2d");
 const cssFont = (f, px) => `${f.i ? "italic " : ""}${f.b ? "700 " : "400 "}${px}px ${FONT_CSS[f.fam]}`;
@@ -234,8 +405,10 @@ const stage = h("div", { class: "edit-stage" });
 const pendingNote = h("span", { class: "muted small" });
 
 function stateFor(create) {
-  if (!edits[editPage] && create) edits[editPage] = { lines: {}, added: [], covers: [] };
-  return edits[editPage];
+  if (!edits[editPage] && create) edits[editPage] = { lines: {}, added: [], covers: [], ink: [], marks: [] };
+  const s = edits[editPage];
+  if (s) { s.ink ||= []; s.marks ||= []; }
+  return s;
 }
 function buildOps() {
   const out = {};
@@ -245,15 +418,42 @@ function buildOps() {
       ops.push({ type: "cover", x: l.x - 1.5, y: l.y - l.osize * 0.25, w: l.width + 3, h: l.osize * 1.4, color: l.bg, png: l.patch });
       if (l.text.trim()) ops.push({ type: "text", x: l.x, y: l.y, size: l.fmt.size, text: l.text, color: l.fmt.color, fam: l.fmt.fam, b: l.fmt.b, i: l.fmt.i, k: l.fmt.k });
     }
-    for (const c of st.covers) ops.push({ type: "cover", ...c });
+    for (const c of st.covers) ops.push({ type: "cover", x: c.x, y: c.y, w: c.w, h: c.h, color: c.color, png: c.png });
     for (const a of st.added) if (a.text.trim()) ops.push({ type: "text", x: a.x, y: a.y, size: a.fmt.size, text: a.text, color: a.fmt.color, fam: a.fmt.fam, b: a.fmt.b, i: a.fmt.i, k: 1 });
+    for (const s of st.ink || []) ops.push({ type: "ink", pts: s.pts, color: s.color, width: s.width });
+    for (const m of st.marks || []) ops.push({ type: "mark", kind: m.kind, x: m.x, y: m.y, w: m.w, h: m.h, color: m.color });
     if (ops.length) out[pi] = ops;
   }
   return out;
 }
 const countPending = () => Object.values(buildOps()).reduce((n, o) => n + o.length, 0);
-const updatePending = () => { const n = countPending(); pendingNote.textContent = n ? `${n} edit${n === 1 ? "" : "s"} pending` : "No edits yet"; };
-const hexToRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+function updatePending(user = true) {
+  const n = countPending();
+  pendingNote.textContent = n ? `${n} edit${n === 1 ? "" : "s"} pending` : "No edits yet";
+  if (user) markDirty();
+}
+
+const MODES = [["text", "Edit text"], ["add", "Add text"], ["draw", "Draw"], ["highlight", "Highlight"], ["underline", "Underline"], ["strike", "Strike out"], ["image", "Delete picture"], ["erase", "Erase area"]];
+const HINTS = {
+  text: "Click a line to edit it. SmartFile detects its font, size and color; adjust them in the bar if needed. Clear a line to delete it.",
+  add: "Click anywhere on the page to place a new text box, then type. Drag the \u2725 handle to move it.",
+  draw: "Draw with the mouse or your finger. Good for signatures.",
+  highlight: "Drag across text to highlight it.",
+  underline: "Drag along text to underline it.",
+  strike: "Drag along text to strike it out.",
+  image: "Click a picture to delete it. Tick \"Permanently remove\" below for confidential pictures, otherwise the original image data stays hidden inside the file.",
+  erase: "Drag a rectangle over text or an image to erase it.",
+};
+
+function removeLastDrawing() {
+  const st = stateFor(false);
+  if (!st) return;
+  const last = [...(st.ink || []).map((v) => ({ v, list: st.ink })), ...(st.marks || []).map((v) => ({ v, list: st.marks }))].sort((a, b) => b.v.seq - a.v.seq)[0];
+  if (!last) return;
+  last.list.splice(last.list.indexOf(last.v), 1);
+  updatePending();
+  renderEditPage();
+}
 
 function editView() {
   const go = (n) => { editPage = Math.max(0, Math.min(pdf.numPages - 1, n)); pageInput.value = editPage + 1; renderEditPage(); };
@@ -261,10 +461,13 @@ function editView() {
   pageInput.onchange = () => go((Number(pageInput.value) || 1) - 1);
   zoomSel.onchange = () => renderEditPage();
   setTarget(null);
-  updatePending();
-  return h("div", null,
+  updatePending(false);
+  penColor.value = toolColors[mode] || "#111827";
+  penWidth.value = String(penWidthValue);
+  const textMode = mode === "text" || mode === "add";
+  return h("div", { class: "edit-view" },
     h("div", { class: "edit-toolbar" },
-      h("div", { class: "mode-group", role: "group", "aria-label": "Tool" }, modeBtn("text", "Edit text"), modeBtn("add", "Add text"), modeBtn("erase", "Erase area")),
+      h("div", { class: "mode-group", role: "group", "aria-label": "Tool" }, MODES.map(([k, t]) => modeBtn(k, t))),
       h("div", { class: "page-nav" },
         h("button", { type: "button", class: "sec", disabled: editPage === 0, onclick: () => go(editPage - 1) }, "Prev"),
         h("span", null, "Page"), pageInput, h("span", { class: "muted" }, `of ${pdf.numPages}`),
@@ -272,12 +475,18 @@ function editView() {
       h("div", { class: "page-nav" }, h("label", { for: "tzoom" }, "Zoom"), zoomSel),
       h("button", { type: "button", class: "sec", onclick: () => { delete edits[editPage]; renderEditPage(); updatePending(); } }, "Reset this page"),
       pendingNote),
-    mode !== "erase" ? h("div", { class: "edit-toolbar fmt-bar" },
+    textMode ? h("div", { class: "edit-toolbar fmt-bar" },
       famSel, boldBtn, italicBtn, h("label", { for: "tsize" }, "Size"), sizeInput, h("label", { for: "tcolor" }, "Color"), colorInput, fmtLabel,
       mode === "text" ? h("div", { class: "find-box" }, findInput, replInput, h("button", { type: "button", class: "sec", onclick: replaceOnPage }, "Replace on page")) : null) : null,
-    h("p", { class: "muted small" }, mode === "text" ? "Click a line to edit it. SmartFile detects its font, size and color; adjust them in the bar if needed. Clear a line to delete it." : mode === "add" ? "Click anywhere on the page to place a new text box, then type." : "Drag a rectangle over text or an image to erase it."),
+    DRAW_MODES.includes(mode) ? h("div", { class: "edit-toolbar fmt-bar" },
+      h("label", { for: "pencolor" }, "Color"), penColor,
+      mode === "draw" ? [h("label", { for: "penwidth" }, "Width"), penWidth] : null,
+      h("button", { type: "button", class: "sec", onclick: removeLastDrawing }, "Remove last")) : null,
+    h("p", { class: "muted small" }, HINTS[mode]),
     h("label", { class: "check", for: "flatten" }, flattenBox, " Permanently remove original content under edits (turns edited pages into images)"),
-    stage);
+    stage,
+    h("button", { type: "button", class: `side-tab${compare ? " on" : ""}`, id: "compare-btn", "aria-pressed": String(compare), title: "Show the original page next to your edited page",
+      onclick: () => { compare = !compare; renderShell(); } }, compare ? "Hide compare" : "Compare"));
 }
 
 function sampleBg(canvas, out, x, y) {
@@ -331,7 +540,7 @@ async function renderEditPage() {
   stage.replaceChildren(h("p", { class: "muted" }, "Rendering page..."));
   const page = await pdf.getPage(editPage + 1);
   const base = page.getViewport({ scale: 1 });
-  const avail = Math.max(280, Math.min(900, (root.clientWidth || 900) - 40));
+  const avail = compare ? Math.max(200, ((stage.clientWidth || root.clientWidth || 900) - 32 - 16) / 2 - 4) : Math.max(280, Math.min(900, (root.clientWidth || 900) - 40));
   const scale = Math.min(1.6, avail / base.width) * (Number(zoomSel.value) || 1);
   setTarget(null);
   const css = page.getViewport({ scale });
@@ -345,16 +554,40 @@ async function renderEditPage() {
   const overlay = h("div", { class: `overlay mode-${mode}`, style: `width:${css.width}px;height:${css.height}px` });
   const wrap = h("div", { class: "page-wrap", style: `width:${css.width}px;height:${css.height}px` }, canvas, overlay);
   const rotated = page.rotate % 360 !== 0;
-  stage.replaceChildren(...(rotated ? [alertBox("info", "This page is rotated, so text editing is off for it. Rotate it back in Organize pages first.")] : []), wrap);
+  let shown = wrap;
+  if (compare) {
+    // The canvas always shows the page as it is now (edits are only an overlay), so a copy of it is the "before".
+    const copy = document.createElement("canvas");
+    copy.width = canvas.width; copy.height = canvas.height; copy.style.width = canvas.style.width; copy.style.height = canvas.style.height;
+    copy.getContext("2d").drawImage(canvas, 0, 0);
+    shown = h("div", { class: "compare-row" },
+      h("div", { class: "cmp-col" }, h("div", { class: "cmp-label" }, "Original page"), h("div", { class: "page-wrap", style: `width:${css.width}px;height:${css.height}px` }, copy)),
+      h("div", { class: "cmp-col" }, h("div", { class: "cmp-label" }, "Your edited page"), wrap));
+  }
+  stage.replaceChildren(...(rotated ? [alertBox("info", "This page is rotated, so editing is off for it. Rotate it back in Organize pages first.")] : []), shown);
   if (rotated) { overlay.remove(); return; }
 
   const content = await page.getTextContent();
   if (mine !== renderSeq) return;
   const st = stateFor(false);
   const pos = (x, y) => css.convertToViewportPoint(x, y);
+  const textLines = groupTextLines(content.items);
+  const gfx = sv("svg", { class: "gfx", width: css.width, height: css.height });
+  overlay.append(gfx);
+
+  const paintInk = (s) => sv("polyline", { points: s.pts.map((p) => css.convertToViewportPoint(p[0], p[1]).join(",")).join(" "), fill: "none", stroke: `rgb(${s.color.join(",")})`, "stroke-width": s.width * scale, "stroke-linecap": "round", "stroke-linejoin": "round" });
+  const paintMark = (m) => {
+    const [x1, y1] = css.convertToViewportPoint(m.x, m.y + m.h), [x2, y2] = css.convertToViewportPoint(m.x + m.w, m.y);
+    const rgb = `rgb(${m.color.join(",")})`;
+    if (m.kind === "highlight") return sv("rect", { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1), fill: rgb, opacity: 0.45, style: "mix-blend-mode:multiply" });
+    const yy = css.convertToViewportPoint(m.x, m.y + m.h * (m.kind === "strike" ? 0.42 : 0.1))[1];
+    return sv("line", { x1: Math.min(x1, x2), x2: Math.max(x1, x2), y1: yy, y2: yy, stroke: rgb, "stroke-width": Math.max(0.8, m.h * 0.07) * scale, "stroke-linecap": "round" });
+  };
+  for (const m of st?.marks || []) gfx.append(paintMark(m));
+  for (const s of st?.ink || []) gfx.append(paintInk(s));
 
   const fontObj = (id) => { try { return page.commonObjs.has(id) ? page.commonObjs.get(id) : null; } catch { return null; } };
-  for (const line of groupTextLines(content.items)) {
+  for (const line of textLines) {
     const saved = st?.lines[line.id];
     const [vx, vy] = pos(line.x, line.y);
     const fs0 = line.size * scale;
@@ -389,7 +622,7 @@ async function renderEditPage() {
         top: `${vy - fs * 0.92}px`, height: `${fs * 1.3}px`, width: `${(Math.max(line.width * scale + 8, tw + 12)) / f.k}px`, transform: f.k !== 1 ? `scaleX(${f.k})` : "", transformOrigin: "left center",
         color: input.classList.contains("edited") ? `rgb(${f.color})` : "" });
     };
-    const commit = () => {
+    const commitLine = () => {
       const s = stateFor(true), f = getFmt(), prev = s.lines[line.id];
       if (input.value === line.text && keyOf(f) === baseKey) { delete s.lines[line.id]; input.classList.remove("edited"); showPatch(null); }
       else {
@@ -405,28 +638,42 @@ async function renderEditPage() {
       update(patch) {
         const f = getFmt(); Object.assign(f, patch);
         if (patch.fam || "b" in patch || "i" in patch) f.k = fitFactor(line.width, textW(f, line.size, line.text));
-        commit();
+        commitLine();
       } };
     input.addEventListener("focus", () => { getFmt(); setTarget(lineTarget); });
-    input.addEventListener("input", commit);
+    input.addEventListener("input", commitLine);
     overlay.append(input);
     if (saved) { showPatch(saved.patch); restyle(); }
   }
 
+  // Added text: can be moved with the handle on its left.
   const addBox = (item) => {
-    const [vx, vy] = pos(item.x, item.y);
+    let [vx, vy] = pos(item.x, item.y);
     const input = h("input", { class: "tl added edited", type: "text", value: item.text, "aria-label": "New text", spellcheck: "false" });
+    const place = () => { box.style.left = `${vx}px`; box.style.top = `${vy - item.fmt.size * scale * 0.92}px`; };
     const restyle = () => {
       const f = item.fmt, fs = f.size * scale;
       Object.assign(input.style, { fontFamily: FONT_CSS[f.fam], fontWeight: f.b ? "700" : "400", fontStyle: f.i ? "italic" : "normal", fontSize: `${fs}px`, height: `${fs * 1.3}px`,
         width: `${Math.max(120, textW(f, fs, input.value) + 16)}px`, color: `rgb(${f.color})` });
-      box.style.top = `${vy - fs * 0.92}px`;
+      place();
     };
     const t = { label: "new text", get fmt() { return item.fmt; }, update(patch) { Object.assign(item.fmt, patch); restyle(); updatePending(); } };
     input.addEventListener("input", () => { item.text = input.value; restyle(); updatePending(); });
     input.addEventListener("focus", () => setTarget(t));
+    const grip = h("span", { class: "grip", title: "Drag to move", "aria-label": "Move this text" }, "\u2725");
+    grip.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); grip.setPointerCapture(e.pointerId);
+      const sx = e.clientX, sy = e.clientY, ox = vx, oy = vy;
+      const move = (ev) => { vx = Math.max(0, Math.min(css.width - 24, ox + ev.clientX - sx)); vy = Math.max(0, Math.min(css.height, oy + ev.clientY - sy)); place(); };
+      const up = () => {
+        grip.removeEventListener("pointermove", move); grip.removeEventListener("pointerup", up); grip.removeEventListener("pointercancel", up);
+        const [px, py] = css.convertToPdfPoint(vx, vy);
+        item.x = px; item.y = py; updatePending();
+      };
+      grip.addEventListener("pointermove", move); grip.addEventListener("pointerup", up); grip.addEventListener("pointercancel", up);
+    });
     const del = h("button", { type: "button", class: "mini-x", title: "Remove", "aria-label": "Remove new text", onclick: () => { const s = stateFor(true); s.added = s.added.filter((a) => a !== item); box.remove(); setTarget(null); updatePending(); } }, "\u00d7");
-    const box = h("div", { class: "added-box", style: `left:${vx}px;top:${vy}px` }, input, del);
+    const box = h("div", { class: "added-box" }, grip, input, del);
     overlay.append(box);
     restyle();
     return input;
@@ -441,11 +688,35 @@ async function renderEditPage() {
   for (const a of st?.added || []) addBox(a);
   for (const c of st?.covers || []) coverBox(c);
 
-  // Add-text and erase tools act on the empty overlay.
-  let drag = null;
+  // Delete picture: pictures found on the page become clickable boxes; clicking one covers it with the page background.
+  if (mode === "image") {
+    try {
+      const lib = await pdfjs();
+      const boxes = imageBoxes(await page.getOperatorList(), lib.OPS);
+      if (mine !== renderSeq) return;
+      const covered = (b) => (st?.covers || []).some((c) => Math.abs(c.x - b.x) <= 1.5 && Math.abs(c.y - b.y) <= 1.5 && Math.abs(c.w - b.w) <= 3 && Math.abs(c.h - b.h) <= 3);
+      const fresh = boxes.filter((b) => !covered(b));
+      if (!boxes.length) say("info", "No separate pictures were found on this page. For a scanned page the whole page is one picture: use Erase area or delete the page.");
+      for (const b of fresh) {
+        const [x1, y1] = css.convertToViewportPoint(b.x, b.y + b.h), [x2, y2] = css.convertToViewportPoint(b.x + b.w, b.y);
+        const l = Math.min(x1, x2), t = Math.min(y1, y2), w = Math.abs(x2 - x1), hh = Math.abs(y2 - y1);
+        const hit = h("button", { type: "button", class: "img-hit", title: "Click to delete this picture", "aria-label": "Delete this picture", style: `left:${l}px;top:${t}px;width:${w}px;height:${hh}px`,
+          onclick: () => {
+            const outside = [[l - 3, t - 3], [l + w + 3, t - 3], [l - 3, t + hh + 3], [l + w + 3, t + hh + 3]].find(([x, y]) => x >= 0 && y >= 0 && x < css.width && y < css.height);
+            const c = { x: b.x - 1, y: b.y - 1, w: b.w + 2, h: b.h + 2, color: outside ? sampleBg(canvas, out, outside[0], outside[1]) : [255, 255, 255], png: null };
+            stateFor(true).covers.push(c);
+            hit.remove(); coverBox(c); updatePending();
+          } });
+        overlay.append(hit);
+      }
+    } catch { say("info", "Pictures could not be detected on this page. Use Erase area instead."); }
+  }
+
+  // Add-text, draw, highlight and erase tools act on the empty overlay.
+  let drag = null, stroke = null;
   const rel = (e) => { const r = overlay.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   overlay.addEventListener("pointerdown", (e) => {
-    if (e.target !== overlay) return;
+    if (e.target.closest?.("input, button, .added-box, .img-hit")) return;
     const [x, y] = rel(e);
     if (mode === "add") {
       const fmt = { ...defaults, color: [...defaults.color], k: 1 };
@@ -454,33 +725,63 @@ async function renderEditPage() {
       stateFor(true).added.push(item);
       addBox(item).focus();
       e.preventDefault();
-    } else if (mode === "erase") {
+    } else if (mode === "erase" || MARKS.includes(mode)) {
       overlay.setPointerCapture(e.pointerId);
-      drag = { x, y, el: h("div", { class: "erase-preview" }) };
+      drag = { x, y, el: h("div", { class: "erase-preview", style: MARKS.includes(mode) ? `border-color:${toolColors[mode]};background:${toolColors[mode]}33` : "" }) };
       overlay.append(drag.el);
+    } else if (mode === "draw") {
+      overlay.setPointerCapture(e.pointerId);
+      stroke = { cp: [[x, y]], el: sv("polyline", { fill: "none", stroke: toolColors.draw, "stroke-width": penWidthValue * scale, "stroke-linecap": "round", "stroke-linejoin": "round", points: `${x},${y}` }) };
+      gfx.append(stroke.el);
+      e.preventDefault();
     }
   });
   overlay.addEventListener("pointermove", (e) => {
-    if (!drag) return;
     const [x, y] = rel(e);
-    Object.assign(drag.el.style, { left: `${Math.min(x, drag.x)}px`, top: `${Math.min(y, drag.y)}px`, width: `${Math.abs(x - drag.x)}px`, height: `${Math.abs(y - drag.y)}px` });
+    if (stroke) {
+      const last = stroke.cp[stroke.cp.length - 1];
+      if (Math.hypot(x - last[0], y - last[1]) >= 1.5) { stroke.cp.push([x, y]); stroke.el.setAttribute("points", stroke.cp.map((p) => p.join(",")).join(" ")); }
+    } else if (drag) {
+      Object.assign(drag.el.style, { left: `${Math.min(x, drag.x)}px`, top: `${Math.min(y, drag.y)}px`, width: `${Math.abs(x - drag.x)}px`, height: `${Math.abs(y - drag.y)}px` });
+    }
   });
   const finish = (e) => {
+    if (stroke) {
+      const s = stroke; stroke = null;
+      if (s.cp.length === 1) s.cp.push([s.cp[0][0] + 0.1, s.cp[0][1]]);
+      const item = { seq: nextKey(), pts: s.cp.map(([x, y]) => css.convertToPdfPoint(x, y).map((v) => Math.round(v * 100) / 100)), color: hexToRgb(toolColors.draw), width: penWidthValue };
+      stateFor(true).ink.push(item);
+      s.el.replaceWith(paintInk(item));
+      updatePending();
+      return;
+    }
     if (!drag) return;
     const [x, y] = rel(e);
-    const l = Math.min(x, drag.x), t = Math.min(y, drag.y), w = Math.abs(x - drag.x), hgt = Math.abs(y - drag.y);
+    let l = Math.min(x, drag.x), t = Math.min(y, drag.y), w = Math.abs(x - drag.x), hgt = Math.abs(y - drag.y);
     drag.el.remove(); drag = null;
-    if (w < 5 || hgt < 5) return;
-    const [ax, ay] = css.convertToPdfPoint(l, t + hgt);
-    const [bx, by] = css.convertToPdfPoint(l + w, t);
-    const c = { x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(bx - ax), h: Math.abs(by - ay), color: sampleBg(canvas, out, l - 3, t + hgt / 2), png: makePatch(canvas, out, l, t, w, hgt) };
-    stateFor(true).covers.push(c);
-    coverBox(c);
-    updatePending();
+    if (mode === "erase") {
+      if (w < 5 || hgt < 5) return;
+      const [ax, ay] = css.convertToPdfPoint(l, t + hgt);
+      const [bx, by] = css.convertToPdfPoint(l + w, t);
+      const c = { x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(bx - ax), h: Math.abs(by - ay), color: sampleBg(canvas, out, l - 3, t + hgt / 2), png: makePatch(canvas, out, l, t, w, hgt) };
+      stateFor(true).covers.push(c);
+      coverBox(c);
+      updatePending();
+    } else if (MARKS.includes(mode)) {
+      if (w < 5) return;
+      if (hgt < 14) { t -= (14 - hgt) / 2; hgt = 14; } // a quick drag along a line still marks the whole line
+      const [ax, ay] = css.convertToPdfPoint(l, t + hgt), [bx, by] = css.convertToPdfPoint(l + w, t);
+      const r = snapToText({ x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(bx - ax), h: Math.abs(by - ay) }, textLines);
+      const m = { seq: nextKey(), kind: mode, x: r.x, y: r.y, w: r.w, h: r.h, color: hexToRgb(toolColors[mode]) };
+      stateFor(true).marks.push(m);
+      gfx.append(paintMark(m));
+      updatePending();
+    }
   };
   overlay.addEventListener("pointerup", finish);
-  overlay.addEventListener("pointercancel", () => { drag?.el.remove(); drag = null; });
+  overlay.addEventListener("pointercancel", () => { drag?.el.remove(); drag = null; stroke?.el.remove(); stroke = null; });
 }
 
 $("#app").replaceChildren(root);
+pendingSession = await readSession();
 renderShell();
