@@ -31,21 +31,51 @@ export function groupTextLines(items) {
         cur.text += space + r.s;
         cur.width = Math.max(cur.width, r.x + r.w - cur.x);
         cur.size = Math.max(cur.size, r.size);
+        if (r.s.length > cur.best) { cur.best = r.s.length; cur.font = r.font; cur.dom = r.size; }
       } else {
-        cur = { text: r.s, x: r.x, y: row.y, size: r.size, width: r.w, font: r.font };
+        cur = { text: r.s, x: r.x, y: row.y, size: r.size, width: r.w, font: r.font, best: r.s.length, dom: r.size };
         out.push(cur);
       }
     }
   }
   out.sort((p, q) => q.y - p.y || p.x - q.x);
-  return out.map((l, i) => ({ ...l, id: i }));
+  // The longest run decides the line's font and size, so one small superscript never shrinks the whole line.
+  return out.map(({ best, dom, ...l }, i) => ({ ...l, size: dom || l.size, id: i }));
+}
+
+// ---------- Font matching (pure, unit tested) ----------
+export const FONT_CSS = { sans: 'Arial, Helvetica, sans-serif', serif: '"Times New Roman", Times, serif', mono: '"Courier New", Courier, monospace' };
+const STANDARD = {
+  sans: ["Helvetica", "HelveticaBold", "HelveticaOblique", "HelveticaBoldOblique"],
+  serif: ["TimesRoman", "TimesRomanBold", "TimesRomanItalic", "TimesRomanBoldItalic"],
+  mono: ["Courier", "CourierBold", "CourierOblique", "CourierBoldOblique"],
+};
+export const standardFontName = (fam, bold, italic) => (STANDARD[fam] || STANDARD.sans)[(bold ? 1 : 0) + (italic ? 2 : 0)];
+
+// Work out family/bold/italic from a PDF font name (e.g. "ABCDEF+Times-BoldItalic") and pdf.js' generic family.
+export function classifyFont(name = "", generic = "") {
+  const n = String(name || "").replace(/^[A-Z]{6}\+/, "");
+  const b = /bold|black|heavy|semibold|demi/i.test(n);
+  const i = /italic|oblique|-it\b|ital\b/i.test(n);
+  let fam = "sans";
+  if (/courier|mono|consolas|typewriter|menlo/i.test(n) || generic === "monospace") fam = "mono";
+  else if (/sans|arial|helvet|calibri|verdana|tahoma|segoe|roboto|gothic|open ?sans/i.test(n)) fam = "sans";
+  else if (/times|georgia|garamond|palatino|cambria|minion|bodoni|didot|serif|roman|book/i.test(n) || generic === "serif") fam = "serif";
+  return { fam, b, i };
+}
+
+// Horizontal stretch that makes our substitute font occupy the same width as the original text.
+export function fitFactor(originalWidth, measuredWidth) {
+  if (!(originalWidth > 0) || !(measuredWidth > 0)) return 1;
+  const k = originalWidth / measuredWidth;
+  return k >= 0.75 && k <= 1.3 ? k : 1;
 }
 
 const isRtl = (s) => /[\u0590-\u08FF]/.test(s);
 
-async function textAsImage(doc, text, size, color) {
+async function textAsImage(doc, text, size, color, o = {}) {
   const k = 4;
-  const font = `${size * k}px Arial, "Segoe UI", sans-serif`;
+  const font = `${o.i ? "italic " : ""}${o.b ? "700 " : "400 "}${size * k}px ${FONT_CSS[o.fam] || FONT_CSS.sans}, "Segoe UI", sans-serif`;
   const probe = document.createElement("canvas").getContext("2d");
   probe.font = font;
   const canvas = document.createElement("canvas");
@@ -85,7 +115,12 @@ export async function applyEdits(bytes, byPage, { flatten = false, progress = ()
   await loadScript("pdf-lib.min.js");
   const { PDFDocument, StandardFonts, rgb } = PDFLib;
   const doc = await PDFDocument.load(bytes, { updateMetadata: false });
-  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const fontCache = new Map();
+  const fontFor = async (o) => {
+    const key = standardFontName(o.fam, o.b, o.i);
+    if (!fontCache.has(key)) fontCache.set(key, await doc.embedFont(StandardFonts[key]));
+    return fontCache.get(key);
+  };
   const pages = doc.getPages();
   const touched = [];
   const col = (c) => rgb(c[0] / 255, c[1] / 255, c[2] / 255);
@@ -109,12 +144,18 @@ export async function applyEdits(bytes, byPage, { flatten = false, progress = ()
     }
     for (const o of ops.filter((x) => x.type === "text")) {
       if (!o.text) continue;
+      const font = await fontFor(o);
       let encodable = true;
       try { font.encodeText(o.text); } catch { encodable = false; }
-      if (encodable) page.drawText(o.text, { x: o.x, y: o.y, size: o.size, font, color: col(o.color) });
-      else {
-        const t = await textAsImage(doc, o.text, o.size, o.color);
-        page.drawImage(t.img, { x: o.x, y: o.y - t.below, width: t.w, height: t.h });
+      const k = o.k && o.k > 0 ? o.k : 1;
+      if (encodable) {
+        // Stretch horizontally (about the text start) so the substitute font matches the original width.
+        if (k !== 1) page.pushOperators(PDFLib.pushGraphicsState(), PDFLib.concatTransformationMatrix(k, 0, 0, 1, o.x - k * o.x, 0));
+        page.drawText(o.text, { x: o.x, y: o.y, size: o.size, font, color: col(o.color) });
+        if (k !== 1) page.pushOperators(PDFLib.popGraphicsState());
+      } else {
+        const t = await textAsImage(doc, o.text, o.size, o.color, o);
+        page.drawImage(t.img, { x: o.x, y: o.y - t.below, width: t.w * k, height: t.h });
       }
     }
   }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupTextLines } from '../js/pdfTools.js';
+import { groupTextLines, classifyFont, fitFactor, standardFontName } from '../js/pdfTools.js';
 import { OPS, LEVELS, OCR_LANGS } from '../js/config.js';
 import { JOB_OPS, COMPRESS_LEVELS, OCR_LANGS as SERVER_OCR } from '../server/validators.js';
 
@@ -36,4 +36,30 @@ test('editor operations are hidden from the Operations page', () => {
   assert.equal(OPS.edit_pdf.hidden, true);
   assert.equal(OPS.organize_pdf.hidden, true);
   assert.equal(OPS.compress.hidden, undefined);
+});
+
+test('classifyFont reads family, bold and italic from PDF font names', () => {
+  assert.deepEqual(classifyFont('ABCDEF+Times-BoldItalic'), { fam: 'serif', b: true, i: true });
+  assert.deepEqual(classifyFont('Calibri-Bold'), { fam: 'sans', b: true, i: false });
+  assert.deepEqual(classifyFont('CourierNewPS-ItalicMT'), { fam: 'mono', b: false, i: true });
+  assert.deepEqual(classifyFont('', 'serif'), { fam: 'serif', b: false, i: false });
+  assert.deepEqual(classifyFont('Unknown', ''), { fam: 'sans', b: false, i: false });
+});
+test('standardFontName picks the matching built-in PDF font', () => {
+  assert.equal(standardFontName('sans', false, false), 'Helvetica');
+  assert.equal(standardFontName('serif', true, true), 'TimesRomanBoldItalic');
+  assert.equal(standardFontName('mono', false, true), 'CourierOblique');
+});
+test('fitFactor stretches only when the substitute font is close in width', () => {
+  assert.equal(fitFactor(100, 100), 1);
+  assert.ok(Math.abs(fitFactor(110, 100) - 1.1) < 1e-9);
+  assert.equal(fitFactor(300, 100), 1);
+  assert.equal(fitFactor(0, 100), 1);
+});
+test('groupTextLines uses the longest run for the line font and size', () => {
+  const big = run('Heading text', 10, 50, 20, 120);
+  const tiny = { ...run('1', 133, 50, 8, 5), fontName: 'sup' };
+  const [line] = groupTextLines([big, tiny]);
+  assert.equal(line.size, 20);
+  assert.equal(line.font, 'f1');
 });

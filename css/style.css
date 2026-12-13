@@ -397,3 +397,16 @@ html[data-theme="dark"] .edit-stage { background: #161d2d; }
 /* Editor text boxes stay transparent in every theme: only the text itself is shown. */
 html[data-theme="dark"] .overlay .tl, html[data-theme="dark"] .overlay .tl:focus, html[data-theme="dark"] .overlay .tl.added { background: transparent; }
 .overlay .tl, .overlay .tl:focus, .overlay .tl.added, .overlay .tl.edited { background-color: transparent; }
+
+/* ===== PDF editor: formatting bar, find/replace ===== */
+.fmt-bar { margin-top: .6rem; }
+.fmt-bar select { width: auto; min-height: 38px; }
+.fmt-bar input[type="number"] { width: 78px; min-height: 38px; }
+.fmt-bar input[type="color"] { width: 46px; min-height: 38px; padding: 2px; }
+.fmt-bar .find-box { display: flex; flex-wrap: wrap; gap: .4rem; margin-left: auto; }
+.fmt-bar .find-box input { width: 140px; min-height: 38px; }
+button.fmt-b, button.fmt-i { min-width: 38px; padding: .4rem .6rem; }
+button.fmt-b { font-weight: 900; }
+button.fmt-i { font-style: italic; font-family: Georgia, serif; }
+button.fmt-b.on, button.fmt-i.on { background: var(--primary); color: #fff; }
+.edit-toolbar .page-nav select { width: auto; min-height: 38px; }

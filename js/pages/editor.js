@@ -8,7 +8,7 @@ import { alertBox } from "../ui.js";
 import { AppError } from "../util.js";
 import { validateFile, openPdf } from "../processing.js";
 import { createPages, movePage, duplicatePage, rotatePage, removePage, isChanged, luminance, nextKey } from "../pageOps.js";
-import { groupTextLines, exportOrganized, applyEdits } from "../pdfTools.js";
+import { groupTextLines, exportOrganized, applyEdits, classifyFont, fitFactor, FONT_CSS } from "../pdfTools.js";
 
 const user = await initPage({ access: "user" });
 const { limits } = await me(user);
@@ -180,8 +180,55 @@ function organizerView() {
 
 // ----- text editor -----
 const modeBtn = (key, label) => h("button", { type: "button", class: `${mode === key ? "on" : "sec"} mode-btn`, "data-mode": key, onclick: () => { mode = key; renderShell(); } }, label);
-const sizeInput = h("input", { type: "number", id: "tsize", min: 6, max: 96, value: 14, "aria-label": "Font size for new text" });
-const colorInput = h("input", { type: "color", id: "tcolor", value: "#000000", "aria-label": "Color for new text" });
+const sizeInput = h("input", { type: "number", id: "tsize", min: 4, max: 200, step: 0.5, value: 14, "aria-label": "Font size" });
+const colorInput = h("input", { type: "color", id: "tcolor", value: "#000000", "aria-label": "Text color" });
+const famSel = h("select", { id: "tfam", "aria-label": "Font style" }, h("option", { value: "sans" }, "Sans (Arial)"), h("option", { value: "serif" }, "Serif (Times)"), h("option", { value: "mono" }, "Mono (Courier)"));
+const boldBtn = h("button", { type: "button", class: "sec fmt-b", id: "tbold", title: "Bold", "aria-pressed": "false" }, "B");
+const italicBtn = h("button", { type: "button", class: "sec fmt-i", id: "titalic", title: "Italic", "aria-pressed": "false" }, "I");
+const fmtLabel = h("span", { class: "muted small" });
+const findInput = h("input", { type: "text", id: "tfind", placeholder: "Find", "aria-label": "Find text" });
+const replInput = h("input", { type: "text", id: "trepl", placeholder: "Replace with", "aria-label": "Replace with" });
+const zoomSel = h("select", { id: "tzoom", "aria-label": "Zoom" }, [[0.75, "75%"], [1, "100%"], [1.25, "125%"], [1.5, "150%"], [2, "200%"]].map(([v, t]) => h("option", { value: v }, t)));
+zoomSel.value = "1";
+
+// Formatting bar: edits the focused text (or the defaults used for new text when nothing is focused).
+const defaults = { fam: "sans", b: false, i: false, size: 14, color: [0, 0, 0], k: 1 };
+let target = null; // { fmt, update(patch), label }
+const hex = (c) => `#${c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("")}`;
+function syncBar() {
+  const f = target ? target.fmt : defaults;
+  famSel.value = f.fam; sizeInput.value = String(Math.round(f.size * 10) / 10); colorInput.value = hex(f.color);
+  boldBtn.classList.toggle("on", !!f.b); boldBtn.setAttribute("aria-pressed", String(!!f.b));
+  italicBtn.classList.toggle("on", !!f.i); italicBtn.setAttribute("aria-pressed", String(!!f.i));
+  fmtLabel.textContent = target ? `Formatting: ${target.label}` : "Formatting: defaults for new text";
+}
+function setTarget(t) { target = t; syncBar(); }
+function changeFmt(patch) { if (target) target.update(patch); else Object.assign(defaults, patch); syncBar(); }
+famSel.onchange = () => changeFmt({ fam: famSel.value });
+boldBtn.onclick = () => changeFmt({ b: !(target ? target.fmt : defaults).b });
+italicBtn.onclick = () => changeFmt({ i: !(target ? target.fmt : defaults).i });
+sizeInput.oninput = () => { const v = Number(sizeInput.value); if (v >= 4 && v <= 200) changeFmt({ size: v }); };
+colorInput.oninput = () => changeFmt({ color: [1, 3, 5].map((i) => parseInt(colorInput.value.slice(i, i + 2), 16)) });
+
+const measure = document.createElement("canvas").getContext("2d");
+const cssFont = (f, px) => `${f.i ? "italic " : ""}${f.b ? "700 " : "400 "}${px}px ${FONT_CSS[f.fam]}`;
+const textW = (f, px, text) => { measure.font = cssFont(f, px); return measure.measureText(text).width; };
+// Most common dark/bright ink colour inside a box: the pixels that differ most from the background.
+function detectColor(canvas, out, l, t, w, hgt, bg) {
+  try {
+    const x = Math.max(0, Math.floor(l * out)), y = Math.max(0, Math.floor(t * out));
+    const cw = Math.min(canvas.width - x, Math.ceil(w * out)), ch = Math.min(canvas.height - y, Math.ceil(hgt * out));
+    if (cw < 2 || ch < 2) return null;
+    const d = canvas.getContext("2d").getImageData(x, y, cw, ch).data;
+    const dist = new Float32Array(cw * ch);
+    let max = 0;
+    for (let i = 0, p = 0; i < dist.length; i++, p += 4) { const v = Math.abs(d[p] - bg[0]) + Math.abs(d[p + 1] - bg[1]) + Math.abs(d[p + 2] - bg[2]); dist[i] = v; if (v > max) max = v; }
+    if (max < 90) return null;
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let i = 0, p = 0; i < dist.length; i++, p += 4) if (dist[i] >= max * 0.85) { r += d[p]; g += d[p + 1]; b += d[p + 2]; n++; }
+    return n ? [r / n, g / n, b / n].map(Math.round) : null;
+  } catch { return null; }
+}
 const pageInput = h("input", { type: "number", id: "pageno", min: 1, "aria-label": "Page number" });
 const stage = h("div", { class: "edit-stage" });
 const pendingNote = h("span", { class: "muted small" });
@@ -195,11 +242,11 @@ function buildOps() {
   for (const [pi, st] of Object.entries(edits)) {
     const ops = [];
     for (const l of Object.values(st.lines)) {
-      ops.push({ type: "cover", x: l.x - 1.5, y: l.y - l.size * 0.25, w: l.width + 3, h: l.size * 1.4, color: l.bg, png: l.patch });
-      if (l.text.trim()) ops.push({ type: "text", x: l.x, y: l.y, size: l.size, text: l.text, color: luminance(l.bg) < 128 ? [255, 255, 255] : [0, 0, 0] });
+      ops.push({ type: "cover", x: l.x - 1.5, y: l.y - l.osize * 0.25, w: l.width + 3, h: l.osize * 1.4, color: l.bg, png: l.patch });
+      if (l.text.trim()) ops.push({ type: "text", x: l.x, y: l.y, size: l.fmt.size, text: l.text, color: l.fmt.color, fam: l.fmt.fam, b: l.fmt.b, i: l.fmt.i, k: l.fmt.k });
     }
     for (const c of st.covers) ops.push({ type: "cover", ...c });
-    for (const a of st.added) if (a.text.trim()) ops.push({ type: "text", x: a.x, y: a.y, size: a.size, text: a.text, color: a.color });
+    for (const a of st.added) if (a.text.trim()) ops.push({ type: "text", x: a.x, y: a.y, size: a.fmt.size, text: a.text, color: a.fmt.color, fam: a.fmt.fam, b: a.fmt.b, i: a.fmt.i, k: 1 });
     if (ops.length) out[pi] = ops;
   }
   return out;
@@ -212,6 +259,8 @@ function editView() {
   const go = (n) => { editPage = Math.max(0, Math.min(pdf.numPages - 1, n)); pageInput.value = editPage + 1; renderEditPage(); };
   pageInput.max = pdf.numPages; pageInput.value = editPage + 1;
   pageInput.onchange = () => go((Number(pageInput.value) || 1) - 1);
+  zoomSel.onchange = () => renderEditPage();
+  setTarget(null);
   updatePending();
   return h("div", null,
     h("div", { class: "edit-toolbar" },
@@ -220,10 +269,13 @@ function editView() {
         h("button", { type: "button", class: "sec", disabled: editPage === 0, onclick: () => go(editPage - 1) }, "Prev"),
         h("span", null, "Page"), pageInput, h("span", { class: "muted" }, `of ${pdf.numPages}`),
         h("button", { type: "button", class: "sec", disabled: editPage >= pdf.numPages - 1, onclick: () => go(editPage + 1) }, "Next")),
-      mode === "add" ? h("div", { class: "add-opts" }, h("label", { for: "tsize" }, "Size"), sizeInput, h("label", { for: "tcolor" }, "Color"), colorInput) : null,
+      h("div", { class: "page-nav" }, h("label", { for: "tzoom" }, "Zoom"), zoomSel),
       h("button", { type: "button", class: "sec", onclick: () => { delete edits[editPage]; renderEditPage(); updatePending(); } }, "Reset this page"),
       pendingNote),
-    h("p", { class: "muted small" }, mode === "text" ? "Click any line of text and type to change it. Clear a line to delete it." : mode === "add" ? "Click anywhere on the page to place a new text box, then type." : "Drag a rectangle over text or an image to erase it."),
+    mode !== "erase" ? h("div", { class: "edit-toolbar fmt-bar" },
+      famSel, boldBtn, italicBtn, h("label", { for: "tsize" }, "Size"), sizeInput, h("label", { for: "tcolor" }, "Color"), colorInput, fmtLabel,
+      mode === "text" ? h("div", { class: "find-box" }, findInput, replInput, h("button", { type: "button", class: "sec", onclick: replaceOnPage }, "Replace on page")) : null) : null,
+    h("p", { class: "muted small" }, mode === "text" ? "Click a line to edit it. SmartFile detects its font, size and color; adjust them in the bar if needed. Clear a line to delete it." : mode === "add" ? "Click anywhere on the page to place a new text box, then type." : "Drag a rectangle over text or an image to erase it."),
     h("label", { class: "check", for: "flatten" }, flattenBox, " Permanently remove original content under edits (turns edited pages into images)"),
     stage);
 }
@@ -264,20 +316,31 @@ function makePatch(canvas, out, left, top, w, hgt) {
   } catch { return null; }
 }
 
+function replaceOnPage() {
+  const find = findInput.value;
+  if (!find) return say("info", "Type the text to find first.");
+  let n = 0;
+  stage.querySelectorAll(".overlay input.tl:not(.added)").forEach((el) => {
+    if (el.value.includes(find)) { el.value = el.value.split(find).join(replInput.value); el.dispatchEvent(new Event("input")); n++; }
+  });
+  say(n ? "success" : "info", n ? `Replaced in ${n} line${n === 1 ? "" : "s"} on this page.` : "No matches on this page.");
+}
+
 async function renderEditPage() {
   const mine = ++renderSeq;
   stage.replaceChildren(h("p", { class: "muted" }, "Rendering page..."));
   const page = await pdf.getPage(editPage + 1);
   const base = page.getViewport({ scale: 1 });
   const avail = Math.max(280, Math.min(900, (root.clientWidth || 900) - 40));
-  const scale = Math.min(1.6, avail / base.width);
+  const scale = Math.min(1.6, avail / base.width) * (Number(zoomSel.value) || 1);
+  setTarget(null);
   const css = page.getViewport({ scale });
   const out = Math.min(2, window.devicePixelRatio || 1);
   const rv = page.getViewport({ scale: scale * out });
   const canvas = document.createElement("canvas");
   canvas.width = Math.floor(rv.width); canvas.height = Math.floor(rv.height);
   canvas.style.width = `${css.width}px`; canvas.style.height = `${css.height}px`;
-  await page.render({ canvas, canvasContext: canvas.getContext("2d"), viewport: rv }).promise;
+  await page.render({ canvas, canvasContext: canvas.getContext("2d", { willReadFrequently: true }), viewport: rv }).promise;
   if (mine !== renderSeq) return;
   const overlay = h("div", { class: `overlay mode-${mode}`, style: `width:${css.width}px;height:${css.height}px` });
   const wrap = h("div", { class: "page-wrap", style: `width:${css.width}px;height:${css.height}px` }, canvas, overlay);
@@ -290,47 +353,82 @@ async function renderEditPage() {
   const st = stateFor(false);
   const pos = (x, y) => css.convertToViewportPoint(x, y);
 
+  const fontObj = (id) => { try { return page.commonObjs.has(id) ? page.commonObjs.get(id) : null; } catch { return null; } };
   for (const line of groupTextLines(content.items)) {
     const saved = st?.lines[line.id];
     const [vx, vy] = pos(line.x, line.y);
-    const fs = line.size * scale;
-    const patchBox = { left: vx - 1.5 * scale, top: vy - 1.15 * fs, w: (line.width + 3) * scale, h: 1.4 * fs };
-    let patchEl = null;
+    const fs0 = line.size * scale;
+    const patchBox = { left: vx - 1.5 * scale, top: vy - 1.15 * fs0, w: (line.width + 3) * scale, h: 1.4 * fs0 };
+    let patchEl = null, fmt = saved ? saved.fmt : null, baseKey = saved ? saved.baseKey : "";
+    const keyOf = (f) => JSON.stringify([f.fam, f.b, f.i, f.size, f.color]);
     const showPatch = (url) => {
       patchEl?.remove(); patchEl = null;
       if (!url) return;
       patchEl = h("img", { class: "patch", alt: "", src: url, style: `left:${patchBox.left}px;top:${patchBox.top}px;width:${patchBox.w}px;height:${patchBox.h}px` });
       overlay.insertBefore(patchEl, input);
     };
+    // Detected lazily (first focus) so opening a busy page stays fast.
+    const getFmt = () => {
+      if (fmt) return fmt;
+      const fo = fontObj(line.font);
+      const cls = classifyFont(fo?.name || fo?.loadedName || "", content.styles?.[line.font]?.fontFamily);
+      cls.b = cls.b || !!fo?.bold; cls.i = cls.i || !!fo?.italic;
+      const bg = sampleBg(canvas, out, vx - 3, vy - fs0 * 0.3);
+      const color = detectColor(canvas, out, vx, vy - fs0 * 0.9, line.width * scale, fs0 * 1.1, bg) || (luminance(bg) < 128 ? [255, 255, 255] : [0, 0, 0]);
+      fmt = { ...cls, size: line.size, color, k: 1 };
+      fmt.k = fitFactor(line.width, textW(fmt, line.size, line.text));
+      baseKey = keyOf(fmt);
+      return fmt;
+    };
     const input = h("input", { class: `tl${saved ? " edited" : ""}`, type: "text", value: saved ? saved.text : line.text, spellcheck: "false", "aria-label": "Edit text line",
-      style: `left:${vx}px;top:${vy - fs * 0.92}px;width:${Math.max(line.width * scale + 8, 24)}px;height:${fs * 1.3}px;font-size:${fs}px${saved ? `;color:${luminance(saved.bg) < 128 ? "#fff" : "#000"}` : ""}` });
-    input.addEventListener("input", () => {
-      const s = stateFor(true);
-      if (input.value === line.text) { delete s.lines[line.id]; input.classList.remove("edited"); input.style.color = ""; showPatch(null); }
+      style: `left:${vx}px;top:${vy - fs0 * 0.92}px;width:${Math.max(line.width * scale + 8, 24)}px;height:${fs0 * 1.3}px;font-size:${fs0}px` });
+    const restyle = () => {
+      const f = getFmt(), fs = f.size * scale;
+      const tw = textW(f, fs, input.value) * f.k;
+      Object.assign(input.style, { fontFamily: FONT_CSS[f.fam], fontWeight: f.b ? "700" : "400", fontStyle: f.i ? "italic" : "normal", fontSize: `${fs}px`,
+        top: `${vy - fs * 0.92}px`, height: `${fs * 1.3}px`, width: `${(Math.max(line.width * scale + 8, tw + 12)) / f.k}px`, transform: f.k !== 1 ? `scaleX(${f.k})` : "", transformOrigin: "left center",
+        color: input.classList.contains("edited") ? `rgb(${f.color})` : "" });
+    };
+    const commit = () => {
+      const s = stateFor(true), f = getFmt(), prev = s.lines[line.id];
+      if (input.value === line.text && keyOf(f) === baseKey) { delete s.lines[line.id]; input.classList.remove("edited"); showPatch(null); }
       else {
-        const prev = s.lines[line.id];
-        const bg = prev?.bg || sampleBg(canvas, out, vx - 3, vy - fs * 0.3);
+        const bg = prev?.bg || sampleBg(canvas, out, vx - 3, vy - fs0 * 0.3);
         const patch = prev ? prev.patch : makePatch(canvas, out, patchBox.left, patchBox.top, patchBox.w, patchBox.h);
-        s.lines[line.id] = { x: line.x, y: line.y, size: line.size, width: line.width, orig: line.text, text: input.value, bg, patch };
+        s.lines[line.id] = { x: line.x, y: line.y, osize: line.size, width: line.width, orig: line.text, text: input.value, bg, patch, fmt: f, baseKey };
         if (!prev) showPatch(patch);
-        input.classList.add("edited"); input.style.color = luminance(bg) < 128 ? "#fff" : "#000";
-        input.style.width = `${Math.max(parseFloat(input.style.width), input.value.length * fs * 0.6 + 12)}px`;
+        input.classList.add("edited");
       }
-      updatePending();
-    });
+      restyle(); updatePending();
+    };
+    const lineTarget = { label: `"${line.text.slice(0, 24)}${line.text.length > 24 ? "..." : ""}"`, get fmt() { return getFmt(); },
+      update(patch) {
+        const f = getFmt(); Object.assign(f, patch);
+        if (patch.fam || "b" in patch || "i" in patch) f.k = fitFactor(line.width, textW(f, line.size, line.text));
+        commit();
+      } };
+    input.addEventListener("focus", () => { getFmt(); setTarget(lineTarget); });
+    input.addEventListener("input", commit);
     overlay.append(input);
-    if (saved) showPatch(saved.patch);
+    if (saved) { showPatch(saved.patch); restyle(); }
   }
 
   const addBox = (item) => {
     const [vx, vy] = pos(item.x, item.y);
-    const fs = item.size * scale;
-    const input = h("input", { class: "tl added edited", type: "text", value: item.text, "aria-label": "New text", spellcheck: "false",
-      style: `width:${Math.max(120, item.text.length * fs * 0.6 + 12)}px;height:${fs * 1.3}px;font-size:${fs}px;color:rgb(${item.color})` });
-    input.addEventListener("input", () => { item.text = input.value; input.style.width = `${Math.max(120, input.value.length * fs * 0.6 + 12)}px`; updatePending(); });
-    const del = h("button", { type: "button", class: "mini-x", title: "Remove", "aria-label": "Remove new text", onclick: () => { const s = stateFor(true); s.added = s.added.filter((a) => a !== item); box.remove(); updatePending(); } }, "\u00d7");
-    const box = h("div", { class: "added-box", style: `left:${vx}px;top:${vy - fs * 0.92}px` }, input, del);
+    const input = h("input", { class: "tl added edited", type: "text", value: item.text, "aria-label": "New text", spellcheck: "false" });
+    const restyle = () => {
+      const f = item.fmt, fs = f.size * scale;
+      Object.assign(input.style, { fontFamily: FONT_CSS[f.fam], fontWeight: f.b ? "700" : "400", fontStyle: f.i ? "italic" : "normal", fontSize: `${fs}px`, height: `${fs * 1.3}px`,
+        width: `${Math.max(120, textW(f, fs, input.value) + 16)}px`, color: `rgb(${f.color})` });
+      box.style.top = `${vy - fs * 0.92}px`;
+    };
+    const t = { label: "new text", get fmt() { return item.fmt; }, update(patch) { Object.assign(item.fmt, patch); restyle(); updatePending(); } };
+    input.addEventListener("input", () => { item.text = input.value; restyle(); updatePending(); });
+    input.addEventListener("focus", () => setTarget(t));
+    const del = h("button", { type: "button", class: "mini-x", title: "Remove", "aria-label": "Remove new text", onclick: () => { const s = stateFor(true); s.added = s.added.filter((a) => a !== item); box.remove(); setTarget(null); updatePending(); } }, "\u00d7");
+    const box = h("div", { class: "added-box", style: `left:${vx}px;top:${vy}px` }, input, del);
     overlay.append(box);
+    restyle();
     return input;
   };
   const coverBox = (c) => {
@@ -350,9 +448,9 @@ async function renderEditPage() {
     if (e.target !== overlay) return;
     const [x, y] = rel(e);
     if (mode === "add") {
-      const size = Math.max(6, Math.min(96, Number(sizeInput.value) || 14));
-      const [px, py] = css.convertToPdfPoint(x, y + size * scale * 0.85);
-      const item = { id: nextKey(), x: px, y: py, size, text: "", color: hexToRgb(colorInput.value) };
+      const fmt = { ...defaults, color: [...defaults.color], k: 1 };
+      const [px, py] = css.convertToPdfPoint(x, y + fmt.size * scale * 0.85);
+      const item = { id: nextKey(), x: px, y: py, text: "", fmt };
       stateFor(true).added.push(item);
       addBox(item).focus();
       e.preventDefault();
