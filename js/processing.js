@@ -81,10 +81,167 @@ function unpredictPng(data, rowBytes, bpp) {
   return out;
 }
 
+// Some PDFs wrap the picture data in extra text-style encodings (ASCII85 / hex) or a second zip layer.
+export function ascii85Decode(bytes) {
+  const out = new Uint8Array(Math.ceil(bytes.length * 0.8) + 8);
+  let n = 0;
+  let tuple = 0;
+  let count = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const c = bytes[i];
+    if (c === 0x7e) break;
+    if (c <= 32) continue;
+    if (c === 0x7a && count === 0) {
+      n += 4;
+      continue;
+    }
+    tuple = tuple * 85 + (c - 33);
+    if (++count === 5) {
+      out[n++] = (tuple >>> 24) & 255;
+      out[n++] = (tuple >>> 16) & 255;
+      out[n++] = (tuple >>> 8) & 255;
+      out[n++] = tuple & 255;
+      tuple = 0;
+      count = 0;
+    }
+  }
+  if (count > 1) {
+    for (let i = count; i < 5; i++) tuple = tuple * 85 + 84;
+    const keep = count - 1;
+    const word = [(tuple >>> 24) & 255, (tuple >>> 16) & 255, (tuple >>> 8) & 255, tuple & 255];
+    for (let i = 0; i < keep; i++) out[n++] = word[i];
+  }
+  return out.slice(0, n);
+}
+
+export function asciiHexDecode(bytes) {
+  const out = new Uint8Array(Math.ceil(bytes.length / 2));
+  let n = 0;
+  let high = -1;
+  for (const c of bytes) {
+    if (c === 0x3e) break;
+    const v = c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c >= 97 && c <= 102 ? c - 87 : -1;
+    if (v < 0) continue;
+    if (high < 0) high = v;
+    else {
+      out[n++] = high * 16 + v;
+      high = -1;
+    }
+  }
+  if (high >= 0) out[n++] = high * 16;
+  return out.slice(0, n);
+}
+
+async function decodeWrappers(bytes, filters) {
+  let data = bytes;
+  for (const f of filters) {
+    if (f === "/ASCII85Decode" || f === "/A85") data = ascii85Decode(data);
+    else if (f === "/ASCIIHexDecode" || f === "/AHx") data = asciiHexDecode(data);
+    else if (f === "/FlateDecode" || f === "/Fl") data = await inflate(data);
+    else return null;
+  }
+  return data;
+}
+
+// ---- PDF compression -------------------------------------------------------
+// What changed compared with the first version (and why):
+//  1. A PDF may write an image filter as a name (/Filter /DCTDecode) OR as a list
+//     (/Filter [/DCTDecode]). Scanner apps such as CamScanner use the list form,
+//     and the old code only understood the name form, so it skipped every image.
+//  2. Images are now shrunk to a target resolution (dpi) based on the page they
+//     are printed on, instead of one fixed pixel size for every image.
+//  3. Identical images that appear many times (logos, watermarks) are stored once.
+//  4. Images we cannot re-encode safely (CMYK, indexed, with a Decode array) are left alone.
+
+function nameList(ctx, PDFName, PDFArray, value) {
+  const v = ctx.lookup(value);
+  if (v instanceof PDFName) return [v.asString()];
+  if (v instanceof PDFArray) return v.asArray().map((x) => ctx.lookup(x)).filter((x) => x instanceof PDFName).map((x) => x.asString());
+  return [];
+}
+
+// The colour model of an image: "rgb", "gray" or null (= do not touch it).
+function colourKind(ctx, lib, d) {
+  const { PDFName, PDFArray, PDFNumber } = lib;
+  const cs = ctx.lookup(d.get(PDFName.of("ColorSpace")));
+  if (cs instanceof PDFName) {
+    const n = cs.asString();
+    if (n === "/DeviceRGB" || n === "/CalRGB") return "rgb";
+    if (n === "/DeviceGray" || n === "/CalGray") return "gray";
+    return null;
+  }
+  if (cs instanceof PDFArray) {
+    const items = cs.asArray().map((x) => ctx.lookup(x));
+    const first = items[0] instanceof PDFName ? items[0].asString() : "";
+    if (first === "/ICCBased") {
+      const stream = items[1];
+      const n = stream?.dict?.get(PDFName.of("N"));
+      const comps = n instanceof PDFNumber ? n.asNumber() : 0;
+      return comps === 3 ? "rgb" : comps === 1 ? "gray" : null;
+    }
+    if (first === "/CalRGB") return "rgb";
+    if (first === "/CalGray") return "gray";
+  }
+  return null;
+}
+
+// Finds every image that is drawn on a page, and how big that page is.
+function mapImages(doc, lib) {
+  const { PDFName, PDFDict, PDFRef } = lib;
+  const ctx = doc.context;
+  const N = (s) => PDFName.of(s);
+  const found = new Map(); // "12 0 R" -> { pts, slots: [{ xo, key }] }
+  const walk = (resources, pts, seen, depth) => {
+    const xo = resources && ctx.lookupMaybe(resources.get(N("XObject")), PDFDict);
+    if (!xo) return;
+    for (const [key, val] of xo.entries()) {
+      if (!(val instanceof PDFRef)) continue;
+      const obj = ctx.lookup(val);
+      const kind = obj?.dict?.get(N("Subtype"));
+      if (kind === N("Image")) {
+        const info = found.get(val.tag) || { ref: val, pts: 0, slots: [] };
+        info.pts = Math.max(info.pts, pts);
+        if (!info.slots.some((s) => s.xo === xo && s.key === key)) info.slots.push({ xo, key });
+        found.set(val.tag, info);
+      } else if (kind === N("Form") && depth < 3 && !seen.has(val.tag)) {
+        seen.add(val.tag);
+        walk(ctx.lookupMaybe(obj.dict.get(N("Resources")), PDFDict), pts, seen, depth + 1);
+      }
+    }
+  };
+  for (const page of doc.getPages()) {
+    const { width, height } = page.getSize();
+    walk(page.node.Resources(), Math.max(width, height), new Set(), 0);
+  }
+  return found;
+}
+
+function referencedTags(doc, lib) {
+  const { PDFArray, PDFDict, PDFRef } = lib;
+  const tags = new Set();
+  const visit = (o, depth) => {
+    if (!o || depth > 10) return;
+    if (o instanceof PDFRef) tags.add(o.tag);
+    else if (o instanceof PDFArray) o.asArray().forEach((x) => visit(x, depth + 1));
+    else if (o instanceof PDFDict) for (const [, v] of o.entries()) visit(v, depth + 1);
+    else if (o.dict instanceof PDFDict) visit(o.dict, depth + 1);
+  };
+  for (const [, o] of doc.context.enumerateIndirectObjects()) visit(o, 0);
+  tags.add(doc.context.trailerInfo.Root?.tag);
+  return tags;
+}
+
+async function fingerprint(bytes) {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", bytes));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export async function compressPdf(file, level, progress = noop) {
   await loadScript("pdf-lib.min.js");
-  const { PDFDocument, PDFName, PDFRawStream, PDFDict, PDFArray, PDFNumber } = PDFLib;
-  const { quality, maxDim } = LEVELS[level];
+  const lib = PDFLib;
+  const { PDFDocument, PDFName, PDFRawStream, PDFDict, PDFArray } = lib;
+  const { quality, maxDim, dpi } = LEVELS[level];
   let doc;
   try {
     doc = await PDFDocument.load(new Uint8Array(await file.arrayBuffer()), { updateMetadata: false });
@@ -92,33 +249,79 @@ export async function compressPdf(file, level, progress = noop) {
     if (/encrypt/i.test(String(e?.message)) || e?.constructor?.name === "EncryptedPDFError") throw new AppError("Password-protected PDFs are not supported.");
     throw e;
   }
+  const ctx = doc.context;
   const N = (s) => PDFName.of(s);
-  const images = [...doc.context.enumerateIndirectObjects()].filter(([, o]) => o instanceof PDFRawStream && o.dict.get(N("Subtype")) === N("Image"));
+  const used = mapImages(doc, lib);
+
+  // 1. Every image stream in the file.
+  const all = [...ctx.enumerateIndirectObjects()].filter(([, o]) => o instanceof PDFRawStream && o.dict.get(N("Subtype")) === N("Image"));
+
+  // 2. Store identical images once (only when they sit on pages we could trace).
+  const groups = new Map();
+  for (const [ref, obj] of all) {
+    const d = obj.dict;
+    if (!used.has(ref.tag) || d.get(N("SMask")) || d.get(N("Mask")) || d.get(N("ImageMask"))) continue;
+    const print = await fingerprint(obj.contents);
+    if (!print) break;
+    const key = [print, obj.contents.length, d.get(N("Width")), d.get(N("Height")), d.get(N("ColorSpace"))?.toString?.(), d.get(N("BitsPerComponent")), nameList(ctx, PDFName, PDFArray, d.get(N("Filter"))).join()].join("|");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(ref);
+  }
+  let removed = 0;
+  const duplicates = [];
+  for (const refs of groups.values()) {
+    if (refs.length < 2) continue;
+    const keep = used.get(refs[0].tag);
+    for (const dup of refs.slice(1)) {
+      const info = used.get(dup.tag);
+      keep.pts = Math.max(keep.pts, info.pts);
+      for (const slot of info.slots) slot.xo.set(slot.key, refs[0]);
+      duplicates.push(dup);
+    }
+  }
+  if (duplicates.length) {
+    const still = referencedTags(doc, lib);
+    for (const dup of duplicates) {
+      if (!still.has(dup.tag)) {
+        ctx.delete(dup);
+        removed++;
+      }
+    }
+  }
+
+  // 3. Re-encode what is left.
+  const images = [...ctx.enumerateIndirectObjects()].filter(([, o]) => o instanceof PDFRawStream && o.dict.get(N("Subtype")) === N("Image"));
   let done = 0;
+  let shrunk = 0;
   for (const [ref, obj] of images) {
     progress({ label: `Optimising image ${++done} of ${images.length}`, fraction: done / images.length });
     try {
       const d = obj.dict;
-      if (d.get(N("ImageMask")) || d.get(N("Mask"))) continue;
-      const filter = d.get(N("Filter"));
-      const width = d.get(N("Width"))?.asNumber();
-      const height = d.get(N("Height"))?.asNumber();
+      if (d.get(N("ImageMask")) || d.get(N("Mask")) || d.get(N("Decode"))) continue;
+      const filters = nameList(ctx, PDFName, PDFArray, d.get(N("Filter")));
+      const width = ctx.lookup(d.get(N("Width")))?.asNumber();
+      const height = ctx.lookup(d.get(N("Height")))?.asNumber();
       if (!width || !height || obj.contents.length < 20000) continue;
+      const kind = colourKind(ctx, lib, d);
+      if (!kind) continue;
+      const info = used.get(ref.tag);
+      const target = info ? Math.max(500, Math.round((info.pts / 72) * dpi)) : maxDim;
+      const opts = { quality, maxDim: target, jpeg: true };
       let encoded = null;
-      if (filter === N("DCTDecode")) {
-        encoded = await reencode(obj.contents, "image/jpeg", { quality, maxDim, jpeg: true });
-      } else if (filter === N("FlateDecode") && width * height >= 150000 && d.get(N("BitsPerComponent"))?.asNumber() === 8) {
-        const cs = d.get(N("ColorSpace"));
-        if (cs instanceof PDFArray) continue;
-        let raw = await inflate(obj.contents);
-        const parms = d.get(N("DecodeParms"));
-        const predictor = parms instanceof PDFDict ? parms.get(N("Predictor"))?.asNumber() ?? 1 : 1;
-        let comps = Math.round(raw.length / (width * height));
-        if (predictor >= 10) {
-          comps = parms.get(N("Colors"))?.asNumber() ?? 1;
-          raw = unpredictPng(raw, width * comps, comps);
-        } else if (predictor !== 1) continue;
-        if ((comps !== 1 && comps !== 3) || raw.length < width * height * comps) continue;
+      const last = filters[filters.length - 1];
+      const data = filters.length > 1 ? await decodeWrappers(obj.contents, filters.slice(0, -1)) : obj.contents;
+      if (!data) continue;
+      if (last === "/DCTDecode") {
+        encoded = await reencode(data, "image/jpeg", opts);
+      } else if (last === "/FlateDecode" && width * height >= 150000 && ctx.lookup(d.get(N("BitsPerComponent")))?.asNumber() === 8) {
+        let raw = await inflate(data);
+        let parms = ctx.lookup(d.get(N("DecodeParms")));
+        if (parms instanceof PDFArray) parms = ctx.lookup(parms.asArray()[filters.length - 1]);
+        const predictor = parms instanceof PDFDict ? ctx.lookup(parms.get(N("Predictor")))?.asNumber() ?? 1 : 1;
+        let comps = kind === "gray" ? 1 : 3;
+        if (predictor >= 10) raw = unpredictPng(raw, width * comps, comps);
+        else if (predictor !== 1) continue;
+        if (raw.length < width * height * comps) continue;
         const rgba = new Uint8ClampedArray(width * height * 4);
         for (let i = 0, p = 0; i < width * height; i++) {
           rgba[p++] = raw[i * comps];
@@ -129,36 +332,144 @@ export async function compressPdf(file, level, progress = noop) {
         const src = new OffscreenCanvas(width, height);
         src.getContext("2d").putImageData(new ImageData(rgba, width, height), 0, 0);
         const png = await src.convertToBlob({ type: "image/png" });
-        encoded = await reencode(new Uint8Array(await png.arrayBuffer()), "image/png", { quality, maxDim, jpeg: true });
+        encoded = await reencode(new Uint8Array(await png.arrayBuffer()), "image/png", opts);
       }
-      if (!encoded || encoded.blob.size >= obj.contents.length * 0.9) continue;
+      if (!encoded || encoded.blob.size >= obj.contents.length * 0.92) continue;
       const bytes = new Uint8Array(await encoded.blob.arrayBuffer());
-      const dict = doc.context.obj({ Type: "XObject", Subtype: "Image", Width: encoded.w, Height: encoded.h, ColorSpace: "DeviceRGB", BitsPerComponent: 8, Filter: "DCTDecode" });
+      const dict = ctx.obj({ Type: "XObject", Subtype: "Image", Width: encoded.w, Height: encoded.h, ColorSpace: "DeviceRGB", BitsPerComponent: 8, Filter: "DCTDecode" });
       const smask = d.get(N("SMask"));
       if (smask) dict.set(N("SMask"), smask);
-      doc.context.assign(ref, PDFRawStream.of(dict, bytes));
+      ctx.assign(ref, PDFRawStream.of(dict, bytes));
+      shrunk++;
     } catch {
       /* keep the original image */
     }
   }
-  return new Blob([await doc.save({ useObjectStreams: true })], { type: "application/pdf" });
+  const blob = new Blob([await doc.save({ useObjectStreams: true })], { type: "application/pdf" });
+  blob.compressInfo = { images: images.length, shrunk, duplicatesRemoved: removed };
+  return blob;
+}
+
+// ---- Word / Excel compression ----------------------------------------------
+// Pictures inside .docx and .xlsx files live in a "media" folder. We
+//  1. find how big each picture is printed (so we only keep the pixels that matter),
+//  2. shrink it to the chosen dpi,
+//  3. turn big photo-like PNG pictures into JPEG (and fix the file's own bookkeeping).
+
+const EMU_PER_INCH = 914400;
+
+function resolvePart(partPath, target) {
+  if (target.startsWith("/")) return target.slice(1);
+  const parts = partPath.split("/").slice(0, -1);
+  for (const seg of target.split("/")) {
+    if (seg === "..") parts.pop();
+    else if (seg && seg !== ".") parts.push(seg);
+  }
+  return parts.join("/");
+}
+
+// For each picture file: the largest size (in inches) it is shown at, or nothing if unknown.
+async function printedSizes(zip) {
+  const sizes = new Map();
+  const parts = Object.keys(zip.files).filter((n) => /^(word\/(document|header\d*|footer\d*|footnotes|endnotes)|xl\/drawings\/drawing\d+)\.xml$/.test(n));
+  for (const part of parts) {
+    const dir = part.slice(0, part.lastIndexOf("/") + 1);
+    const relsFile = zip.file(`${dir}_rels/${part.slice(dir.length)}.rels`);
+    if (!relsFile) continue;
+    const rels = new Map();
+    for (const m of (await relsFile.async("string")).matchAll(/<Relationship\b[^>]*>/g)) {
+      const id = /\bId="([^"]+)"/.exec(m[0])?.[1];
+      const target = /\bTarget="([^"]+)"/.exec(m[0])?.[1];
+      if (id && target && !/TargetMode="External"/.test(m[0])) rels.set(id, resolvePart(part, target));
+    }
+    const xml = await zip.file(part).async("string");
+    for (const block of xml.matchAll(/<(w:drawing|xdr:pic|pic:pic)\b[\s\S]*?<\/\1>/g)) {
+      const ext = /<(?:wp:extent|a:ext)\s+cx="(\d+)"\s+cy="(\d+)"/.exec(block[0]);
+      if (!ext) continue;
+      const inches = Math.max(+ext[1], +ext[2]) / EMU_PER_INCH;
+      for (const e of block[0].matchAll(/r:embed="([^"]+)"/g)) {
+        const path = rels.get(e[1]);
+        if (path) sizes.set(path, Math.max(sizes.get(path) || 0, inches));
+      }
+    }
+  }
+  return sizes;
+}
+
+async function hasTransparencyOrFlatColours(bytes) {
+  const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+  const scale = Math.min(1, 400 / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * scale));
+  const h = Math.max(1, Math.round(bmp.height * scale));
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bmp, 0, 0, w, h);
+  bmp.close();
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const colours = new Set();
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3] < 255) return true;
+    colours.add((data[i] >> 3) * 1024 + (data[i + 1] >> 3) * 32 + (data[i + 2] >> 3));
+  }
+  return colours.size < 1500; // few colours = a logo, chart or screenshot: keep it lossless
 }
 
 export async function compressOffice(file, level, progress = noop) {
   await loadScript("jszip.min.js");
-  const { quality, maxDim } = LEVELS[level];
+  const { quality, maxDim, dpi } = LEVELS[level];
   const zip = await JSZip.loadAsync(file);
   const media = Object.keys(zip.files).filter((n) => /\/media\/.+\.(jpe?g|png)$/i.test(n));
+  const printed = await printedSizes(zip);
+  const renamed = new Map();
   let done = 0;
   for (const name of media) {
     progress({ label: `Optimising image ${++done} of ${media.length}`, fraction: done / media.length });
     try {
       const bytes = await zip.file(name).async("uint8array");
-      const jpeg = /\.jpe?g$/i.test(name);
-      const out = await reencode(bytes, jpeg ? "image/jpeg" : "image/png", { quality, maxDim, jpeg });
-      if (out.blob.size < bytes.length) zip.file(name, await out.blob.arrayBuffer());
+      const isJpeg = /\.jpe?g$/i.test(name);
+      const inches = printed.get(name);
+      const target = inches ? Math.max(400, Math.round(inches * dpi)) : maxDim;
+      const out = await reencode(bytes, isJpeg ? "image/jpeg" : "image/png", { quality, maxDim: target, jpeg: isJpeg });
+      let best = out.blob.size < bytes.length ? out.blob : null;
+      let newName = name;
+      if (!isJpeg && bytes.length > 150000) {
+        const flat = await hasTransparencyOrFlatColours(bytes);
+        if (!flat) {
+          const asJpeg = await reencode(bytes, "image/png", { quality, maxDim: target, jpeg: true });
+          if (asJpeg.blob.size < (best?.size ?? bytes.length) * 0.6) {
+            best = asJpeg.blob;
+            newName = name.replace(/\.png$/i, ".jpeg");
+          }
+        }
+      }
+      if (!best) continue;
+      if (newName !== name) {
+        zip.remove(name);
+        renamed.set(name, newName);
+      }
+      zip.file(newName, await best.arrayBuffer(), { createFolders: false });
     } catch {
       /* keep the original image */
+    }
+  }
+  if (renamed.size) {
+    for (const part of Object.keys(zip.files).filter((n) => n.endsWith(".rels"))) {
+      let xml = await zip.file(part).async("string");
+      let changed = false;
+      for (const [from, to] of renamed) {
+        const a = from.split("/").pop();
+        const b = to.split("/").pop();
+        if (xml.includes(`media/${a}"`)) {
+          xml = xml.split(`media/${a}"`).join(`media/${b}"`);
+          changed = true;
+        }
+      }
+      if (changed) zip.file(part, xml, { createFolders: false });
+    }
+    const ctFile = zip.file("[Content_Types].xml");
+    if (ctFile) {
+      const ct = await ctFile.async("string");
+      if (!/Extension="jpe?g"/i.test(ct)) zip.file("[Content_Types].xml", ct.replace(/(<Types\b[^>]*>)/, '$1<Default Extension="jpeg" ContentType="image/jpeg"/>'), { createFolders: false });
     }
   }
   return zip.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 9 }, mimeType: file.type });
@@ -422,7 +733,8 @@ export async function run(op, file, { level = "medium", lang = "eng", maxOcrPage
   if (op === "compress") {
     const blob = ext === "pdf" ? await compressPdf(file, level, progress) : await compressOffice(file, level, progress);
     if (blob.size >= file.size) return { blob: file.slice(0, file.size, file.type), note: "File is already well optimised." };
-    return { blob, note: `Compressed ${Math.max(0, 100 - Math.round((blob.size * 100) / file.size))}% smaller.` };
+    const extra = blob.compressInfo?.duplicatesRemoved ? ` ${blob.compressInfo.duplicatesRemoved} repeated image(s) stored once.` : "";
+    return { blob, note: `Compressed ${Math.max(0, 100 - Math.round((blob.size * 100) / file.size))}% smaller.${extra}` };
   }
   if (op === "word_to_pdf") return { blob: await wordToPdf(file, progress), note: "Converted successfully." };
   if (op === "excel_to_pdf") return { blob: await excelToPdf(file, progress), note: "Converted successfully." };

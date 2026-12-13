@@ -14,9 +14,9 @@ export const OPS = {
   edit_pdf: { label: "PDF editor", inputs: ["pdf"], out: "pdf", hidden: true },
 };
 export const LEVELS = {
-  low: { quality: 0.8, maxDim: 2400 },
-  medium: { quality: 0.6, maxDim: 1600 },
-  high: { quality: 0.4, maxDim: 1100 },
+  low: { quality: 0.8, maxDim: 2400, dpi: 200 },
+  medium: { quality: 0.6, maxDim: 1600, dpi: 150 },
+  high: { quality: 0.45, maxDim: 1100, dpi: 110 },
 };
 export const OCR_LANGS = {
   eng: "English",
