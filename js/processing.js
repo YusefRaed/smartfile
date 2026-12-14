@@ -1,6 +1,6 @@
 import { prepareForOcr, collectLines, paragraphsFromLines, addTextLayer } from "./ocrEngine.js";
 import { LEVELS } from "./config.js";
-import { buildImagePdf } from "./imagePdf.js";
+import { buildImagesPdf } from "./imagePdf.js";
 import { AppError, h, loadScript } from "./util.js";
 
 const noop = () => {};
@@ -572,11 +572,46 @@ export async function excelToPdf(file, progress = noop) {
   return new Blob([await pdf.save()], { type: "application/pdf" });
 }
 
-export async function jpgToPdf(file, progress = noop) {
+// Turns one or many JPG files into one PDF (one page per picture, in the given order).
+// The JPG data is kept as it is. Only if the PDF would be bigger than the plan allows, the pictures are shrunk once and retried.
+export async function jpgToPdf(files, progress = noop, { maxBytes = Infinity } = {}) {
+  const list = Array.isArray(files) ? files : [files];
   await loadScript("pdf-lib.min.js");
-  progress({ label: "Creating PDF", fraction: 0.3 });
-  const out = await buildImagePdf(PDFLib, new Uint8Array(await file.arrayBuffer()));
-  return new Blob([out], { type: "application/pdf" });
+  const read = async (shrink) => {
+    const items = [];
+    let i = 0;
+    for (const f of list) {
+      progress({ label: `${shrink ? "Reducing" : "Reading"} image ${++i} of ${list.length}`, fraction: (i / list.length) * 0.8 });
+      let bytes = new Uint8Array(await f.arrayBuffer());
+      if (shrink) {
+        try {
+          const small = new Uint8Array(await (await reencode(bytes, "image/jpeg", { quality: 0.8, maxDim: 2000, jpeg: true })).blob.arrayBuffer());
+          if (small.length < bytes.length) bytes = small;
+        } catch { /* keep the original picture */ }
+      }
+      items.push({ bytes, name: f.name });
+    }
+    return items;
+  };
+  const build = async (shrink) => {
+    const items = await read(shrink);
+    progress({ label: "Creating PDF", fraction: 0.9 });
+    try {
+      return await buildImagesPdf(PDFLib, items);
+    } catch (e) {
+      throw new AppError(e.message);
+    }
+  };
+  let out = await build(false);
+  let shrunk = false;
+  if (out.length > maxBytes) {
+    out = await build(true);
+    shrunk = true;
+    if (out.length > maxBytes) throw new AppError(`The PDF would be ${(out.length / MB).toFixed(1)} MB, more than your ${Math.floor(maxBytes / MB)} MB limit. Remove some pictures.`);
+  }
+  const blob = new Blob([out], { type: "application/pdf" });
+  blob.shrunk = shrunk;
+  return blob;
 }
 
 let pdfjsPromise;
@@ -773,7 +808,13 @@ export async function pdfToWord(file, lang, progress = noop) {
   return { blob: await buildDocx(pages), note: needs.length ? `Converted. ${needs.length} scanned page(s) were read with OCR.` : "Converted successfully (text only, layout is simplified)." };
 }
 
-export async function run(op, file, { level = "medium", lang = "eng", maxOcrPages = 10 } = {}, progress = noop) {
+export async function run(op, file, { level = "medium", lang = "eng", maxOcrPages = 10, maxBytes = Infinity } = {}, progress = noop) {
+  if (op === "jpg_to_pdf") {
+    const count = Array.isArray(file) ? file.length : 1;
+    const blob = await jpgToPdf(file, progress, { maxBytes });
+    const note = count > 1 ? `Created a ${count}-page PDF from ${count} pictures.${blob.shrunk ? " Pictures were reduced to fit your size limit." : ""}` : "Converted successfully.";
+    return { blob, note };
+  }
   const ext = file.name.split(".").pop().toLowerCase();
   if (op === "compress") {
     const blob = ext === "pdf" ? await compressPdf(file, level, progress) : await compressOffice(file, level, progress);
@@ -783,7 +824,6 @@ export async function run(op, file, { level = "medium", lang = "eng", maxOcrPage
   }
   if (op === "word_to_pdf") return { blob: await wordToPdf(file, progress), note: "Converted successfully." };
   if (op === "excel_to_pdf") return { blob: await excelToPdf(file, progress), note: "Converted successfully." };
-  if (op === "jpg_to_pdf") return { blob: await jpgToPdf(file, progress), note: "Converted successfully." };
   if (op === "pdf_to_word") return pdfToWord(file, lang, progress);
   if (op === "ocr") return ocrPdf(file, lang, maxOcrPages, progress);
   throw new AppError("Invalid options.");

@@ -1,0 +1,34 @@
+// The list of everything SmartFile can do. Shared by the home page (tiles, search, smart drop) and the Operations page.
+export const TOOLS = [
+  { id: "compress", icon: "\u21e9", title: "Compress a file", text: "Make PDF, Word or Excel files smaller.", href: "operations.html?op=compress", words: "compress shrink smaller reduce size email optimize", types: ["pdf", "docx", "xlsx"] },
+  { id: "word_to_pdf", icon: "W", title: "Word to PDF", text: "Turn .docx documents into clean, shareable PDFs.", href: "operations.html?op=word_to_pdf", words: "word docx convert pdf", types: ["docx"] },
+  { id: "excel_to_pdf", icon: "\u25a6", title: "Excel to PDF", text: "Convert every sheet of a workbook into PDF pages.", href: "operations.html?op=excel_to_pdf", words: "excel xlsx spreadsheet sheet convert pdf", types: ["xlsx"] },
+  { id: "jpg_to_pdf", icon: "\u25a7", title: "Pictures to PDF", text: "Turn photos or scans into one neat PDF.", href: "operations.html?op=jpg_to_pdf", words: "jpg jpeg image photo picture scan convert pdf", types: ["jpg", "jpeg"] },
+  { id: "pdf_to_word", icon: "\u2197", title: "PDF to Word", text: "Get editable Word text from a PDF.", href: "operations.html?op=pdf_to_word", words: "pdf word docx convert editable", types: ["pdf"] },
+  { id: "ocr", icon: "Aa", title: "Scan to text (OCR)", text: "Make scanned PDFs searchable in English, Arabic or German.", href: "operations.html?op=ocr", words: "ocr scan scanned text searchable recognise recognize arabic german", types: ["pdf"] },
+  { id: "edit_text", icon: "\u270e", title: "Edit PDF text", text: "Change, add or erase text right on the page.", href: "editor.html?tab=edit&tool=text", words: "edit change text type write erase fix correct", types: ["pdf"] },
+  { id: "organize", icon: "\u2637", title: "Organize pages", text: "Reorder, rotate, duplicate or delete pages.", href: "editor.html?tab=organize", words: "organize organise reorder rotate duplicate delete pages move", types: ["pdf"] },
+  { id: "merge", icon: "\u29c9", title: "Merge PDFs", text: "Combine several PDFs into one file.", href: "editor.html?tab=organize&hint=merge", words: "merge combine join together add pdf", types: ["pdf"] },
+  { id: "watermark", icon: "\u224b", title: "Add a watermark", text: "Stamp CONFIDENTIAL or DRAFT on every page.", href: "editor.html?tab=watermark", words: "watermark stamp confidential draft", types: ["pdf"] },
+  { id: "sign", icon: "\u2710", title: "Sign or draw", text: "Draw a signature or sketch on a page.", href: "editor.html?tab=edit&tool=draw", words: "sign signature draw pen handwriting sketch", types: ["pdf"] },
+  { id: "markup", icon: "\u25ac", title: "Highlight & mark up", text: "Highlight, underline or strike out text.", href: "editor.html?tab=edit&tool=highlight", words: "highlight underline strike strikethrough mark annotate", types: ["pdf"] },
+];
+
+const extOf = (name) => (String(name || "").match(/\.([a-z0-9]+)$/i)?.[1] || "").toLowerCase();
+
+// Every typed word must start a word of the tool's title, description or keywords ("shr" finds Compress via "shrink").
+// Tools whose title matches come first, so Enter on "scan" opens "Scan to text" before "Pictures to PDF".
+export function searchTools(query, tools = TOOLS) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return tools;
+  const starts = (text, w) => text.toLowerCase().split(/[^a-z0-9]+/).some((x) => x.startsWith(w));
+  return tools
+    .filter((t) => words.every((w) => starts(`${t.title} ${t.text} ${t.words}`, w)))
+    .map((t, i) => ({ t, i, rank: words.every((w) => starts(t.title, w)) ? 0 : 1 }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map((x) => x.t);
+}
+
+// What can be done with a file of this name, in display order.
+export const suggestTools = (filename, tools = TOOLS) => { const e = extOf(filename); return e ? tools.filter((t) => t.types.includes(e)) : []; };
+export const withFile = (href) => `${href}${href.includes("?") ? "&" : "?"}file=1`;

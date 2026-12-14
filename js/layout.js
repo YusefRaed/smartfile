@@ -63,7 +63,7 @@ export async function initPage({ access = "public", roles = null } = {}) {
     location.replace(url);
     return new Promise(() => {});
   };
-  if (access === "user" && !user) await go("login.html");
+  if (access === "user" && !user) await go("login.html?next=" + encodeURIComponent(location.pathname.split("/").pop() + location.search));
   if (access === "guest" && user) await go("dashboard.html");
   if (roles && user && !roles.includes(user.role)) await go("dashboard.html");
   renderNav(user);

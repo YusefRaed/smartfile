@@ -33,8 +33,7 @@ const MATRIX = [
 ];
 
 // One A4 page, portrait or landscape to match the picture, centred with a margin.
-export async function buildImagePdf(lib, bytes) {
-  const pdf = await lib.PDFDocument.create();
+async function addImagePage(lib, pdf, bytes) {
   const img = await pdf.embedJpg(bytes);
   const o = exifOrientation(bytes);
   const [iw, ih] = o > 4 ? [img.height, img.width] : [img.width, img.height];
@@ -49,5 +48,21 @@ export async function buildImagePdf(lib, bytes) {
     lib.concatTransformationMatrix(a * w, b * h, c * w, d * h, e * w + x, f * h + y),
     lib.drawObject("Photo"),
     lib.popGraphicsState());
+}
+
+export async function buildImagePdf(lib, bytes) {
+  return buildImagesPdf(lib, [{ bytes }]);
+}
+
+// One page per picture, in the order given. list: [{ bytes, name }]. Each JPG's data is stored unchanged.
+export async function buildImagesPdf(lib, list) {
+  const pdf = await lib.PDFDocument.create();
+  for (const item of list) {
+    try {
+      await addImagePage(lib, pdf, item.bytes);
+    } catch {
+      throw new Error(`"${item.name || "An image"}" is not a valid JPG file.`);
+    }
+  }
   return pdf.save();
 }

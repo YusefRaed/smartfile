@@ -88,7 +88,26 @@ import { assertRole,limitsFor } from './domain.js';
 import * as P from './processing.js';
 import { AppError } from './util.js';
 async function blobToBase64(blob){const bytes=new Uint8Array(await blob.arrayBuffer());let binary='';const chunk=0x8000;for(let i=0;i<bytes.length;i+=chunk)binary+=String.fromCharCode(...bytes.subarray(i,i+chunk));return btoa(binary);}
+export const MAX_IMAGES=40;
+// JPG to PDF with many pictures: one PDF, one page per picture, in the order given.
+async function createImagesJob(user,files,progress){
+ assertRole(user);const lim=limitsFor(user.role);
+ if(!files.length)throw new AppError('Choose at least one picture first.');
+ if(files.length>MAX_IMAGES)throw new AppError(`Choose up to ${MAX_IMAGES} pictures at a time.`);
+ for(const f of files){const ext=f.name.includes('.')?f.name.split('.').pop().toLowerCase():'';
+  if(!OPS.jpg_to_pdf.inputs.includes(ext))throw new AppError(`"${f.name}" is not a JPG. JPG to PDF accepts only: ${OPS.jpg_to_pdf.inputs.map(x=>'.'+x).join(', ')} files.`);
+  try{await P.validateFile(f,ext,lim.max_mb*1048576);}catch(e){throw new AppError(`"${f.name}": ${e.message}`+(e.message.includes('too large')&&user.role==='user'?` VIP allows ${LIMITS.vip.maxMb} MB.`:''),e.status);}}
+ let output=null,note=null,error=null;
+ try{const r=await P.run('jpg_to_pdf',files,{maxBytes:lim.max_mb*1048576},progress);output=r.blob;note=r.note;}catch(e){error=e instanceof AppError?e.message:'Processing failed. A picture may be corrupted or unsupported.';if(error.includes('limit')&&user.role==='user')error+=` VIP allows ${LIMITS.vip.maxMb} MB.`;}
+ const first=files[0].name.split(/[\\/]/).pop();const stem=first.replace(/\.[^.]+$/,'').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').slice(0,80)||'pictures';
+ const label=files.length>1?`${first} (+${files.length-1} more)`:first;
+ const download_name=files.length>1?`${stem}-and-${files.length-1}-more.pdf`:`${stem}.pdf`;
+ const total=files.reduce((n,f)=>n+f.size,0);
+ const d=await apiPost('/jobs',{file_name:label,format:'jpg',size_bytes:output?output.size:Math.min(total,lim.max_mb*1048576),operation:'jpg_to_pdf',options:{images:files.length},output_base64:output?await blobToBase64(output):null,output_format:'pdf',download_name,error_message:error});
+ return {job:d.job,message:note||d.message,error};
+}
 export async function createJob(user,file,op,opts={},progress=()=>{}){
+ if(op==='jpg_to_pdf'&&Array.isArray(file))return createImagesJob(user,file,progress);
  assertRole(user);const {level='medium',lang='eng'}=opts;const lim=limitsFor(user.role);
  if(!(op in OPS)||!(level in LEVELS)||(op==='ocr'&&!(lang in OCR_LANGS)))throw new AppError('Invalid options.');
  if(!file?.name)throw new AppError('Choose a file first.');const name=file.name.split(/[\\/]/).pop();const ext=name.includes('.')?name.split('.').pop().toLowerCase():'';

@@ -281,3 +281,22 @@ export async function applyEdits(bytes, byPage, { flatten = false, progress = ()
   }
   return new Blob([await out.save()], { type: "application/pdf" });
 }
+
+// ---------- Saved signature (pure, unit tested) ----------
+// strokes: [{ pts: [[x, y], ...] (PDF points, y up), color: [r,g,b], width }]. Returns a compact signature shifted to the origin, or null.
+export function makeSignature(strokes) {
+  const list = (strokes || []).filter((s) => Array.isArray(s.pts) && s.pts.length);
+  if (!list.length) return null;
+  const pad = Math.max(...list.map((s) => s.width || 1)) / 2 + 0.5;
+  const all = list.flatMap((s) => s.pts);
+  const minX = Math.min(...all.map((p) => p[0])) - pad, minY = Math.min(...all.map((p) => p[1])) - pad;
+  const w0 = Math.max(...all.map((p) => p[0])) + pad - minX, h0 = Math.max(...all.map((p) => p[1])) + pad - minY;
+  const r = (v) => Math.round(v * 100) / 100;
+  return { w0: r(w0), h0: r(h0), strokes: list.map((s) => ({ pts: s.pts.map(([x, y]) => [r(x - minX), r(y - minY)]), color: s.color, width: s.width })) };
+}
+
+// Ink operations for a signature placed at (x, y) (bottom-left, PDF points) with width w. Height follows the aspect ratio.
+export function signatureInk(sig, { x, y, w }) {
+  const s = w / sig.w0;
+  return sig.strokes.map((st) => ({ type: "ink", pts: st.pts.map(([u, v]) => [x + u * s, y + v * s]), color: st.color, width: Math.max(0.3, st.width * s) }));
+}

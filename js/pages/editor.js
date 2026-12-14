@@ -7,8 +7,9 @@ import { me } from "../auth.js";
 import { recordJob } from "../jobs.js";
 import { alertBox } from "../ui.js";
 import { validateFile, openPdf, pdfjs } from "../processing.js";
+import { takeHandoff } from "../handoff.js";
 import { createLanePages, totalPages, flatPages, movePageAcross, rotateLanePage, duplicateLanePage, removeLanePage, removeLane, lanesChanged, rebuildLanes, luminance, nextKey } from "../pageOps.js";
-import { groupTextLines, exportMerged, applyEdits, applyWatermark, classifyFont, fitFactor, snapToText, imageBoxes, FONT_CSS } from "../pdfTools.js";
+import { groupTextLines, exportMerged, applyEdits, applyWatermark, classifyFont, fitFactor, snapToText, imageBoxes, makeSignature, signatureInk, FONT_CSS } from "../pdfTools.js";
 
 const user = await initPage({ access: "user" });
 const { limits } = await me(user);
@@ -29,6 +30,11 @@ const wm = { text: "", size: 48, opacity: 0.2, color: "#888888", angle: 45 };
 const toolColors = { draw: "#111827", highlight: "#ffe14d", underline: "#dc2626", strike: "#dc2626" };
 let penWidthValue = 2;
 const MARKS = ["highlight", "underline", "strike"], DRAW_MODES = ["draw", ...MARKS];
+
+// Links from the home page can open a specific tab or tool, e.g. editor.html?tab=watermark or ?tab=edit&tool=draw.
+const params = new URLSearchParams(location.search);
+const START = { tab: ["organize", "edit", "watermark"].includes(params.get("tab")) ? params.get("tab") : "organize", hint: params.get("hint") };
+if (["text", "add", "draw", "highlight", "underline", "strike", "image", "erase"].includes(params.get("tool"))) mode = params.get("tool");
 
 const messages = h("div");
 const say = (kind, text) => messages.replaceChildren(alertBox(kind, text));
@@ -66,6 +72,45 @@ async function saveSession() {
 }
 const scheduleSave = debounce(saveSession, 700);
 const markDirty = () => { dirty = true; scheduleSave(); };
+
+// ----- undo / redo for edits (text, drawings, highlights, erased areas) -----
+// Each snapshot copies the structure but shares the big picture strings, so history stays light.
+const HIST_MAX = 60;
+const cloneEdits = (v) => (Array.isArray(v) ? v.map(cloneEdits) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cloneEdits(x)])) : v);
+let hist = { past: [], future: [], cur: "{}", curObj: {}, t: 0 };
+const undoBtn = h("button", { type: "button", class: "sec", id: "undo", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => undo() }, "\u21b6 Undo");
+const redoBtn = h("button", { type: "button", class: "sec", id: "redo", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => redo() }, "Redo \u21b7");
+function refreshUndo() { undoBtn.disabled = !hist.past.length; redoBtn.disabled = !hist.future.length; }
+function resetHistory() { hist = { past: [], future: [], cur: JSON.stringify(edits), curObj: cloneEdits(edits), t: 0 }; refreshUndo(); }
+function recordHistory() {
+  const now = JSON.stringify(edits);
+  if (now === hist.cur) return;
+  const t = Date.now();
+  // Typing and dragging make many tiny changes: they count as one step.
+  const burst = t - hist.t < (document.activeElement?.matches?.("input.tl") ? 900 : 400);
+  if (!(burst && hist.past.length)) { hist.past.push(hist.curObj); if (hist.past.length > HIST_MAX) hist.past.shift(); }
+  hist.cur = now; hist.curObj = cloneEdits(edits); hist.future = []; hist.t = t;
+  refreshUndo();
+}
+function stepHistory(from, to) {
+  if (!from.length) return;
+  const before = hist.curObj, prev = from.pop();
+  to.push(before);
+  edits = cloneEdits(prev); hist.curObj = prev; hist.cur = JSON.stringify(edits); hist.t = 0;
+  // Jump to the page that changed so the person sees what happened.
+  const changed = [...new Set([...Object.keys(before), ...Object.keys(edits)])].filter((k) => JSON.stringify(before[k]) !== JSON.stringify(edits[k])).map(Number);
+  if (changed.length && !changed.includes(editPage)) editPage = Math.max(0, Math.min(pdf.numPages - 1, changed[0]));
+  pageInput.value = editPage + 1;
+  setTarget(null); renderEditPage(); updatePending(false); markDirty(); refreshUndo();
+}
+const undo = () => stepHistory(hist.past, hist.future);
+const redo = () => stepHistory(hist.future, hist.past);
+document.addEventListener("keydown", (e) => {
+  if (tab !== "edit" || !pdf || busy || !(e.ctrlKey || e.metaKey) || e.altKey || e.target?.closest?.(".find-box")) return;
+  const k = e.key.toLowerCase();
+  if (k === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+  else if (k === "y" || (k === "z" && e.shiftKey)) { e.preventDefault(); redo(); }
+});
 const clearSession = async () => { dirty = false; pendingSession = null; try { await idbStore("readwrite", (s) => s.delete(sessionKey)); } catch { /* ignore */ } };
 const readSession = async () => { try { const s = await idbStore("readonly", (st) => st.get(sessionKey)); return s?.v === 1 && s.docs?.length ? s : null; } catch { return null; } };
 
@@ -78,7 +123,7 @@ async function restoreSession() {
     for (const d of s.docs) loaded.set(d.id, { id: d.id, name: d.name, bytes: d.bytes, pdf: await openPdf(new File([d.bytes], d.name, { type: "application/pdf" })) });
     docs = loaded; syncMain();
     file = new File([s.docs[0].bytes], s.name, { type: "application/pdf" });
-    lanes = s.lanes; edits = s.edits || {}; tab = s.tab || "organize"; editPage = Math.min(s.editPage || 0, pdf.numPages - 1);
+    lanes = s.lanes; edits = s.edits || {}; resetHistory(); tab = s.tab || "organize"; editPage = Math.min(s.editPage || 0, pdf.numPages - 1);
     usedEdit = !!s.usedEdit; changedAny = !!s.changedAny; mergedAny = !!s.mergedAny; Object.assign(wm, s.wm || {});
     docSeq = Math.max(docSeq, s.docSeq || 0, ...loaded.keys()); laneSeq = Math.max(laneSeq, s.laneSeq || 0, ...lanes.map((l) => l.id));
     thumbs = new Map(); thumbQueue = Promise.resolve(); pendingSession = null; dirty = true;
@@ -117,7 +162,7 @@ async function loadFile(f) {
     const d = await readDoc(f);
     await clearSession();
     file = f; docs = new Map([[d.id, d]]); syncMain(); lanes = [newLane(d)];
-    thumbs = new Map(); thumbQueue = Promise.resolve(); edits = {}; editPage = 0; tab = "organize"; compare = false;
+    thumbs = new Map(); thumbQueue = Promise.resolve(); edits = {}; resetHistory(); editPage = 0; tab = START.tab; START.tab = "organize"; compare = false;
     changedAny = false; usedEdit = false; mergedAny = false;
     messages.replaceChildren();
     renderShell();
@@ -131,7 +176,7 @@ async function loadFile(f) {
 function setBusy(on, label = "") {
   busy = on;
   root.querySelectorAll("button, input").forEach((el) => { if (el !== picker && el !== addPicker) el.disabled = on || el.dataset.off === "1"; });
-  if (on) say("info", label || "Working...");
+  if (on) say("info", label || "Working..."); else { refreshUndo(); syncSigButtons(); }
 }
 const guard = (fn) => async (...a) => {
   if (busy) return;
@@ -159,7 +204,7 @@ async function replaceDoc(blob, usedEditing) {
   const meta = laneMeta();
   docs = new Map([[d.id, d]]); syncMain();
   lanes = rebuildLanes(meta, d.id);
-  thumbs = new Map(); thumbQueue = Promise.resolve(); edits = {};
+  thumbs = new Map(); thumbQueue = Promise.resolve(); edits = {}; resetHistory();
   editPage = Math.min(editPage, p.numPages - 1);
   changedAny = true; usedEdit = usedEdit || usedEditing;
   markDirty();
@@ -208,7 +253,7 @@ const download = guard(async () => {
 
 const closeFile = async () => {
   if (!confirm("Close this PDF? Unsaved changes will be lost.")) return;
-  docs = new Map(); lanes = []; pdf = bytes = file = null; edits = {}; compare = false; messages.replaceChildren(); picker.value = "";
+  docs = new Map(); lanes = []; pdf = bytes = file = null; edits = {}; resetHistory(); compare = false; messages.replaceChildren(); picker.value = "";
   await clearSession();
   renderShell();
 };
@@ -405,9 +450,9 @@ const stage = h("div", { class: "edit-stage" });
 const pendingNote = h("span", { class: "muted small" });
 
 function stateFor(create) {
-  if (!edits[editPage] && create) edits[editPage] = { lines: {}, added: [], covers: [], ink: [], marks: [] };
+  if (!edits[editPage] && create) edits[editPage] = { lines: {}, added: [], covers: [], ink: [], marks: [], sigs: [] };
   const s = edits[editPage];
-  if (s) { s.ink ||= []; s.marks ||= []; }
+  if (s) { s.ink ||= []; s.marks ||= []; s.sigs ||= []; }
   return s;
 }
 function buildOps() {
@@ -415,13 +460,17 @@ function buildOps() {
   for (const [pi, st] of Object.entries(edits)) {
     const ops = [];
     for (const l of Object.values(st.lines)) {
-      ops.push({ type: "cover", x: l.x - 1.5, y: l.y - l.osize * 0.25, w: l.width + 3, h: l.osize * 1.4, color: l.bg, png: l.patch });
+      // cy/ch = the cover's real vertical extent (set when the line was edited); older saved sessions used the taller box.
+      // Lines saved by an older version (no g:2) have a short patch that leaves descender tips behind: re-cover them with the full height and a flat colour.
+      const cur = l.g === 2 && l.cy != null;
+      ops.push({ type: "cover", x: l.x - 1.5, y: cur ? l.cy : l.y - l.osize * 0.42, w: l.width + 3, h: cur ? l.ch : l.osize * 1.22, color: l.bg, png: cur ? l.patch : null });
       if (l.text.trim()) ops.push({ type: "text", x: l.x, y: l.y, size: l.fmt.size, text: l.text, color: l.fmt.color, fam: l.fmt.fam, b: l.fmt.b, i: l.fmt.i, k: l.fmt.k });
     }
     for (const c of st.covers) ops.push({ type: "cover", x: c.x, y: c.y, w: c.w, h: c.h, color: c.color, png: c.png });
     for (const a of st.added) if (a.text.trim()) ops.push({ type: "text", x: a.x, y: a.y, size: a.fmt.size, text: a.text, color: a.fmt.color, fam: a.fmt.fam, b: a.fmt.b, i: a.fmt.i, k: 1 });
     for (const s of st.ink || []) ops.push({ type: "ink", pts: s.pts, color: s.color, width: s.width });
     for (const m of st.marks || []) ops.push({ type: "mark", kind: m.kind, x: m.x, y: m.y, w: m.w, h: m.h, color: m.color });
+    for (const g of st.sigs || []) ops.push(...signatureInk(g.sig, g));
     if (ops.length) out[pi] = ops;
   }
   return out;
@@ -430,14 +479,14 @@ const countPending = () => Object.values(buildOps()).reduce((n, o) => n + o.leng
 function updatePending(user = true) {
   const n = countPending();
   pendingNote.textContent = n ? `${n} edit${n === 1 ? "" : "s"} pending` : "No edits yet";
-  if (user) markDirty();
+  if (user) { recordHistory(); markDirty(); }
 }
 
 const MODES = [["text", "Edit text"], ["add", "Add text"], ["draw", "Draw"], ["highlight", "Highlight"], ["underline", "Underline"], ["strike", "Strike out"], ["image", "Delete picture"], ["erase", "Erase area"]];
 const HINTS = {
   text: "Click a line to edit it. SmartFile detects its font, size and color; adjust them in the bar if needed. Clear a line to delete it.",
   add: "Click anywhere on the page to place a new text box, then type. Drag the \u2725 handle to move it.",
-  draw: "Draw with the mouse or your finger. Good for signatures.",
+  draw: "Draw with the mouse or your finger. Press \"Save as my signature\" to keep what you just drew on this device, then \"Use my signature\" places it on any page (drag to move, corner to resize).",
   highlight: "Drag across text to highlight it.",
   underline: "Drag along text to underline it.",
   strike: "Drag along text to strike it out.",
@@ -445,10 +494,47 @@ const HINTS = {
   erase: "Drag a rectangle over text or an image to erase it.",
 };
 
+// ----- saved signature (kept only in this browser, per user) -----
+const SIG_KEY = `sig-${sessionKey}`;
+let savedSig = null, pageCtx = null;
+const saveSigBtn = h("button", { type: "button", class: "sec", id: "sig-save", title: "Keep the strokes you just drew as your signature", onclick: () => saveMySignature() }, "Save as my signature");
+const useSigBtn = h("button", { type: "button", class: "sec", id: "sig-use", title: "Place your saved signature on this page", onclick: () => useMySignature() }, "Use my signature");
+const delSigBtn = h("button", { type: "button", class: "sec", id: "sig-del", title: "Remove the saved signature from this device", onclick: () => deleteMySignature() }, "Delete saved signature");
+function syncSigButtons() { useSigBtn.disabled = !savedSig; delSigBtn.disabled = !savedSig; }
+async function loadSig() {
+  try { const r = await idbStore("readonly", (st) => st.get(SIG_KEY)); savedSig = r?.sig?.strokes?.length ? r.sig : null; } catch { savedSig = null; }
+  syncSigButtons();
+}
+async function saveMySignature() {
+  const st = stateFor(false);
+  const ink = (st?.ink || []).slice().sort((a, b) => a.seq - b.seq);
+  if (!ink.length) return say("info", "Draw your signature first, then press \"Save as my signature\".");
+  // "Just drawn" = the last run of strokes, each started within 8 seconds of the one before.
+  const run = [ink[ink.length - 1]];
+  for (let i = ink.length - 2; i >= 0; i--) { if (ink[i].t && run[0].t && run[0].t - ink[i].t <= 8000) run.unshift(ink[i]); else break; }
+  const sig = makeSignature(run);
+  if (!sig) return;
+  try {
+    await idbStore("readwrite", (store) => store.put({ v: 1, sig }, SIG_KEY));
+    savedSig = sig; syncSigButtons();
+    say("success", `Signature saved on this device (${run.length} stroke${run.length === 1 ? "" : "s"}). Press "Use my signature" to place it on any page.`);
+  } catch { say("error", "The signature could not be saved in this browser (storage may be blocked)."); }
+}
+async function deleteMySignature() {
+  try { await idbStore("readwrite", (store) => store.delete(SIG_KEY)); } catch { /* ignore */ }
+  savedSig = null; syncSigButtons();
+  say("success", "Saved signature deleted from this device.");
+}
+function useMySignature() {
+  if (!savedSig) return say("info", "You have no saved signature yet. Draw one, then press \"Save as my signature\".");
+  if (!pageCtx) return say("info", "Open a page you can edit first (rotated pages cannot be edited).");
+  pageCtx.placeSig(savedSig);
+}
+
 function removeLastDrawing() {
   const st = stateFor(false);
   if (!st) return;
-  const last = [...(st.ink || []).map((v) => ({ v, list: st.ink })), ...(st.marks || []).map((v) => ({ v, list: st.marks }))].sort((a, b) => b.v.seq - a.v.seq)[0];
+  const last = [...(st.ink || []).map((v) => ({ v, list: st.ink })), ...(st.marks || []).map((v) => ({ v, list: st.marks })), ...(st.sigs || []).map((v) => ({ v, list: st.sigs }))].sort((a, b) => b.v.seq - a.v.seq)[0];
   if (!last) return;
   last.list.splice(last.list.indexOf(last.v), 1);
   updatePending();
@@ -473,6 +559,7 @@ function editView() {
         h("span", null, "Page"), pageInput, h("span", { class: "muted" }, `of ${pdf.numPages}`),
         h("button", { type: "button", class: "sec", disabled: editPage >= pdf.numPages - 1, onclick: () => go(editPage + 1) }, "Next")),
       h("div", { class: "page-nav" }, h("label", { for: "tzoom" }, "Zoom"), zoomSel),
+      undoBtn, redoBtn,
       h("button", { type: "button", class: "sec", onclick: () => { delete edits[editPage]; renderEditPage(); updatePending(); } }, "Reset this page"),
       pendingNote),
     textMode ? h("div", { class: "edit-toolbar fmt-bar" },
@@ -481,7 +568,8 @@ function editView() {
     DRAW_MODES.includes(mode) ? h("div", { class: "edit-toolbar fmt-bar" },
       h("label", { for: "pencolor" }, "Color"), penColor,
       mode === "draw" ? [h("label", { for: "penwidth" }, "Width"), penWidth] : null,
-      h("button", { type: "button", class: "sec", onclick: removeLastDrawing }, "Remove last")) : null,
+      h("button", { type: "button", class: "sec", onclick: removeLastDrawing }, "Remove last"),
+      mode === "draw" ? h("div", { class: "sig-actions" }, saveSigBtn, useSigBtn, delSigBtn) : null) : null,
     h("p", { class: "muted small" }, HINTS[mode]),
     h("label", { class: "check", for: "flatten" }, flattenBox, " Permanently remove original content under edits (turns edited pages into images)"),
     stage,
@@ -498,21 +586,46 @@ function sampleBg(canvas, out, x, y) {
   } catch { return [255, 255, 255]; }
 }
 
-// Rebuilds the background under a text line / erased area from the pixels just above and below it
-// (blended top to bottom), so erased text leaves a natural fill instead of a solid box. Returns a PNG data URL.
+// Rebuilds the background under a text line / erased area from the pixels just above and below it, blended top to bottom,
+// so erased text leaves a natural fill. Pixels that belong to neighbouring text are ignored: for every column the sample
+// closest to the dominant background colour of that band is used, which avoids dark smears and gradients.
 function makePatch(canvas, out, left, top, w, hgt) {
   try {
     const cx = Math.max(0, Math.floor(left * out)), cy = Math.max(0, Math.floor(top * out));
     const cw = Math.min(canvas.width - cx, Math.ceil(w * out)), ch = Math.min(canvas.height - cy, Math.ceil(hgt * out));
     if (cw < 2 || ch < 2) return null;
     const ctx = canvas.getContext("2d");
-    const above = ctx.getImageData(cx, Math.max(0, cy - 2), cw, 1).data;
-    const below = ctx.getImageData(cx, Math.min(canvas.height - 1, cy + ch + 1), cw, 1).data;
+    const band = Math.max(3, Math.round(4 * out));
+    const y0 = Math.max(0, cy - band - 1), ha = Math.max(0, cy - 1 - y0);
+    const y1 = Math.min(canvas.height, cy + ch + 1), hb = Math.max(0, Math.min(canvas.height, y1 + band) - y1);
+    const read = (y, n) => (n > 0 ? ctx.getImageData(cx, y, cw, n).data : null);
+    const A = read(y0, ha), B = read(y1, hb);
+    // Dominant colour of a band (4 bits per channel), then per column the pixel nearest to it.
+    const column = (D, n) => {
+      if (!D) return null;
+      const counts = new Map();
+      for (let i = 0; i < D.length; i += 4) { const k = (D[i] >> 4) * 256 + (D[i + 1] >> 4) * 16 + (D[i + 2] >> 4); counts.set(k, (counts.get(k) || 0) + 1); }
+      let best = -1, bc = 0;
+      for (const [k, c] of counts) if (c > bc) { best = k; bc = c; }
+      let sr = 0, sg = 0, sb = 0, sn = 0;
+      for (let i = 0; i < D.length; i += 4) { if ((D[i] >> 4) * 256 + (D[i + 1] >> 4) * 16 + (D[i + 2] >> 4) === best) { sr += D[i]; sg += D[i + 1]; sb += D[i + 2]; sn++; } }
+      const m = [Math.round(sr / sn), Math.round(sg / sn), Math.round(sb / sn)]; // exact average of the background pixels (no rounding error, so no faint box)
+      const pick = new Uint8ClampedArray(cw * 3);
+      for (let c = 0; c < cw; c++) {
+        let bd = Infinity, bi = 0;
+        for (let r = 0; r < n; r++) { const i = (r * cw + c) * 4, d = Math.abs(D[i] - m[0]) + Math.abs(D[i + 1] - m[1]) + Math.abs(D[i + 2] - m[2]); if (d < bd) { bd = d; bi = i; } }
+        if (bd > 14) { pick[c * 3] = m[0]; pick[c * 3 + 1] = m[1]; pick[c * 3 + 2] = m[2]; } // column is all text: use the plain background colour
+        else { pick[c * 3] = D[bi]; pick[c * 3 + 1] = D[bi + 1]; pick[c * 3 + 2] = D[bi + 2]; }
+      }
+      return pick;
+    };
+    const above = column(A, ha) || column(B, hb), below = column(B, hb) || above;
+    if (!above) return null;
     const img = new ImageData(cw, ch);
     for (let r = 0; r < ch; r++) {
       const t = (r + 0.5) / ch;
       for (let c = 0; c < cw; c++) {
-        const i = (r * cw + c) * 4, k = c * 4;
+        const i = (r * cw + c) * 4, k = c * 3;
         img.data[i] = above[k] * (1 - t) + below[k] * t;
         img.data[i + 1] = above[k + 1] * (1 - t) + below[k + 1] * t;
         img.data[i + 2] = above[k + 2] * (1 - t) + below[k + 2] * t;
@@ -537,6 +650,7 @@ function replaceOnPage() {
 
 async function renderEditPage() {
   const mine = ++renderSeq;
+  pageCtx = null;
   stage.replaceChildren(h("p", { class: "muted" }, "Rendering page..."));
   const page = await pdf.getPage(editPage + 1);
   const base = page.getViewport({ scale: 1 });
@@ -591,7 +705,16 @@ async function renderEditPage() {
     const saved = st?.lines[line.id];
     const [vx, vy] = pos(line.x, line.y);
     const fs0 = line.size * scale;
-    const patchBox = { left: vx - 1.5 * scale, top: vy - 1.15 * fs0, w: (line.width + 3) * scale, h: 1.4 * fs0 };
+    // The erased area covers only this line's own glyphs (descender to ascender) and never reaches into the lines above or below.
+    let yBot = line.y - 0.42 * line.size, yTop = line.y + 0.8 * line.size;
+    for (const nb of textLines) {
+      if (nb === line || !(line.x < nb.x + nb.width && nb.x < line.x + line.width)) continue;
+      if (nb.y > line.y + line.size * 0.3) yTop = Math.min(yTop, nb.y - 0.42 * nb.size);
+      else if (nb.y < line.y - line.size * 0.3) yBot = Math.max(yBot, nb.y + 0.8 * nb.size);
+    }
+    if (yTop - yBot < line.size * 0.45) { yBot = line.y - 0.42 * line.size; yTop = line.y + 0.8 * line.size; }
+    const pTop = pos(line.x, yTop)[1], pBot = pos(line.x, yBot)[1];
+    const patchBox = { left: vx - 1.5 * scale, top: pTop, w: (line.width + 3) * scale, h: pBot - pTop };
     let patchEl = null, fmt = saved ? saved.fmt : null, baseKey = saved ? saved.baseKey : "";
     const keyOf = (f) => JSON.stringify([f.fam, f.b, f.i, f.size, f.color]);
     const showPatch = (url) => {
@@ -627,9 +750,10 @@ async function renderEditPage() {
       if (input.value === line.text && keyOf(f) === baseKey) { delete s.lines[line.id]; input.classList.remove("edited"); showPatch(null); }
       else {
         const bg = prev?.bg || sampleBg(canvas, out, vx - 3, vy - fs0 * 0.3);
-        const patch = prev ? prev.patch : makePatch(canvas, out, patchBox.left, patchBox.top, patchBox.w, patchBox.h);
-        s.lines[line.id] = { x: line.x, y: line.y, osize: line.size, width: line.width, orig: line.text, text: input.value, bg, patch, fmt: f, baseKey };
-        if (!prev) showPatch(patch);
+        const fresh = prev && prev.g === 2;
+        const patch = fresh ? prev.patch : makePatch(canvas, out, patchBox.left, patchBox.top, patchBox.w, patchBox.h);
+        s.lines[line.id] = { g: 2, x: line.x, y: line.y, cy: yBot, ch: yTop - yBot, osize: line.size, width: line.width, orig: line.text, text: input.value, bg, patch, fmt: f, baseKey };
+        if (!fresh) showPatch(patch);
         input.classList.add("edited");
       }
       restyle(); updatePending();
@@ -643,7 +767,7 @@ async function renderEditPage() {
     input.addEventListener("focus", () => { getFmt(); setTarget(lineTarget); });
     input.addEventListener("input", commitLine);
     overlay.append(input);
-    if (saved) { showPatch(saved.patch); restyle(); }
+    if (saved) { if (saved.g !== 2) { saved.patch = makePatch(canvas, out, patchBox.left, patchBox.top, patchBox.w, patchBox.h); saved.g = 2; saved.cy = yBot; saved.ch = yTop - yBot; } showPatch(saved.patch); restyle(); }
   }
 
   // Added text: can be moved with the handle on its left.
@@ -685,7 +809,52 @@ async function renderEditPage() {
     const box = h("div", { class: "cover-box", style: `left:${Math.min(x1, x2)}px;top:${Math.min(y1, y2)}px;width:${Math.abs(x2 - x1)}px;height:${Math.abs(y2 - y1)}px;background:${c.png ? `url(${c.png}) 0 0/100% 100% no-repeat` : `rgb(${c.color})`}` }, del);
     overlay.append(box);
   };
+  // Placed signature: a movable, resizable vector drawing (transparent background, crisp at any size).
+  const addSig = (item) => {
+    const sig = item.sig;
+    let [vx, vy] = pos(item.x, item.y + item.h);
+    let wpx = item.w * scale, hpx = item.h * scale;
+    const svg = sv("svg", { viewBox: `0 0 ${sig.w0} ${sig.h0}`, preserveAspectRatio: "none" });
+    for (const k of sig.strokes) svg.append(sv("polyline", { points: k.pts.map(([u, v]) => `${u},${sig.h0 - v}`).join(" "), fill: "none", stroke: `rgb(${k.color.join(",")})`, "stroke-width": k.width, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    const handle = h("span", { class: "sig-handle", title: "Drag to resize", "aria-label": "Resize signature" });
+    const del = h("button", { type: "button", class: "mini-x", title: "Remove", "aria-label": "Remove signature", onclick: () => { const s2 = stateFor(true); s2.sigs = s2.sigs.filter((g) => g !== item); box.remove(); updatePending(); } }, "\u00d7");
+    const box = h("div", { class: "sig-box", title: "Drag to move" }, svg, handle, del);
+    const place = () => Object.assign(box.style, { left: `${vx}px`, top: `${vy}px`, width: `${wpx}px`, height: `${hpx}px` });
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const begin = (e, onMove, onEnd) => {
+      e.preventDefault(); e.stopPropagation();
+      const t = e.currentTarget, sx = e.clientX, sy = e.clientY;
+      t.setPointerCapture(e.pointerId);
+      const move = (ev) => onMove(ev.clientX - sx, ev.clientY - sy);
+      const up = () => { t.removeEventListener("pointermove", move); t.removeEventListener("pointerup", up); t.removeEventListener("pointercancel", up); onEnd(); };
+      t.addEventListener("pointermove", move); t.addEventListener("pointerup", up); t.addEventListener("pointercancel", up);
+    };
+    const commit = () => { item.w = wpx / scale; item.h = hpx / scale; const [px, py] = css.convertToPdfPoint(vx, vy + hpx); item.x = px; item.y = py; updatePending(); };
+    box.addEventListener("pointerdown", (e) => {
+      if (e.target.closest(".sig-handle, .mini-x")) return;
+      const ox = vx, oy = vy;
+      begin(e, (dx, dy) => { vx = clamp(ox + dx, 0, css.width - wpx); vy = clamp(oy + dy, 0, css.height - hpx); place(); }, commit);
+    });
+    handle.addEventListener("pointerdown", (e) => {
+      const ow = wpx;
+      begin(e, (dx) => { wpx = clamp(ow + dx, 24, css.width - vx); hpx = (wpx * sig.h0) / sig.w0; if (vy + hpx > css.height) { hpx = css.height - vy; wpx = (hpx * sig.w0) / sig.h0; } place(); }, commit);
+    });
+    place();
+    overlay.append(box);
+  };
+  pageCtx = {
+    placeSig(sig) {
+      const w = Math.min(180, (css.width / scale) * 0.35), hh = (w * sig.h0) / sig.w0;
+      const [cx, cy] = css.convertToPdfPoint(css.width / 2, css.height / 2);
+      const item = { seq: nextKey(), x: cx - w / 2, y: cy - hh / 2, w, h: hh, sig };
+      stateFor(true).sigs.push(item);
+      addSig(item);
+      updatePending();
+    },
+  };
   for (const a of st?.added || []) addBox(a);
+  for (const a of st?.added || []) addBox(a);
+  for (const g of st?.sigs || []) addSig(g);
   for (const c of st?.covers || []) coverBox(c);
 
   // Delete picture: pictures found on the page become clickable boxes; clicking one covers it with the page background.
@@ -716,7 +885,7 @@ async function renderEditPage() {
   let drag = null, stroke = null;
   const rel = (e) => { const r = overlay.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   overlay.addEventListener("pointerdown", (e) => {
-    if (e.target.closest?.("input, button, .added-box, .img-hit")) return;
+    if (e.target.closest?.("input, button, .added-box, .img-hit, .sig-box")) return;
     const [x, y] = rel(e);
     if (mode === "add") {
       const fmt = { ...defaults, color: [...defaults.color], k: 1 };
@@ -749,7 +918,7 @@ async function renderEditPage() {
     if (stroke) {
       const s = stroke; stroke = null;
       if (s.cp.length === 1) s.cp.push([s.cp[0][0] + 0.1, s.cp[0][1]]);
-      const item = { seq: nextKey(), pts: s.cp.map(([x, y]) => css.convertToPdfPoint(x, y).map((v) => Math.round(v * 100) / 100)), color: hexToRgb(toolColors.draw), width: penWidthValue };
+      const item = { seq: nextKey(), t: Date.now(), pts: s.cp.map(([x, y]) => css.convertToPdfPoint(x, y).map((v) => Math.round(v * 100) / 100)), color: hexToRgb(toolColors.draw), width: penWidthValue };
       stateFor(true).ink.push(item);
       s.el.replaceWith(paintInk(item));
       updatePending();
@@ -785,3 +954,14 @@ async function renderEditPage() {
 $("#app").replaceChildren(root);
 pendingSession = await readSession();
 renderShell();
+loadSig();
+const startHint = START.hint === "merge" ? "To merge PDFs: open your first PDF, then press + Add PDF to bring in the others."
+  : START.tab === "watermark" ? "Open a PDF to add a watermark to every page."
+    : params.get("tool") === "draw" ? "Open a PDF, then draw or sign right on the page."
+      : params.get("tool") === "highlight" ? "Open a PDF, then drag across text to highlight it." : "";
+if (startHint && !pendingSession) say("info", startHint);
+if (params.get("file")) {
+  const passed = await takeHandoff();
+  history.replaceState(null, "", location.pathname);
+  if (passed) await loadFile(passed);
+}

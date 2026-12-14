@@ -92,3 +92,23 @@ test('imageBoxes follows nested transforms, restores state and ignores tiny or r
   ), PDFOPS);
   assert.deepEqual(boxes, [{ x: 20, y: 20, w: 60, h: 40 }, { x: 100, y: 100, w: 40, h: 40 }]);
 });
+
+import { makeSignature, signatureInk } from '../js/pdfTools.js';
+test('makeSignature shifts the strokes to the origin and keeps a margin', () => {
+  const sig = makeSignature([{ pts: [[100, 200], [140, 230]], color: [0, 0, 0], width: 2 }]);
+  assert.deepEqual(sig.strokes[0].pts[0], [1.5, 1.5]);
+  assert.equal(sig.w0, 43);
+  assert.equal(sig.h0, 33);
+  assert.equal(makeSignature([]), null);
+  assert.equal(makeSignature([{ pts: [], width: 1 }]), null);
+});
+test('signatureInk scales a signature to the requested width without distorting it', () => {
+  const sig = makeSignature([{ pts: [[0, 0], [40, 20]], color: [10, 20, 30], width: 2 }]);
+  const [op] = signatureInk(sig, { x: 100, y: 50, w: sig.w0 * 2 });
+  assert.equal(op.type, 'ink');
+  assert.deepEqual(op.color, [10, 20, 30]);
+  assert.equal(op.width, 4);
+  assert.deepEqual(op.pts[0], [103, 53]);
+  const [half] = signatureInk(sig, { x: 0, y: 0, w: sig.w0 / 2 });
+  assert.equal(half.width, 1);
+});

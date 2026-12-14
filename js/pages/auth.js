@@ -5,6 +5,10 @@ import * as A from "../auth.js";
 import { alertBox } from "../ui.js";
 
 const isLogin = !location.pathname.endsWith("register.html");
+// After signing in, return to the page the visitor was trying to open (for example operations.html?op=ocr).
+const wanted = new URLSearchParams(location.search).get("next") || "";
+const goTo = /^[a-z][a-z-]*\.html(\?[A-Za-z0-9_=&%.-]*)?$/i.test(wanted) && !/^(login|register)\.html/i.test(wanted) ? wanted : "dashboard.html";
+const keep = location.search;
 await initPage({ access: "guest" });
 
 const errorBox = h("div");
@@ -22,7 +26,7 @@ async function submit(e) {
   button.textContent = "Please wait...";
   try {
     await (isLogin ? A.login : A.register)(email.value, password.value);
-    location.href = "dashboard.html";
+    location.href = goTo;
   } catch (err) {
     errorBox.replaceChildren(alertBox("error", err.message));
     button.disabled = false;
@@ -40,6 +44,6 @@ $("#app").replaceChildren(
     confirm ? [h("label", { for: "confirm" }, "Confirm password"), confirm] : null,
     h("p", null, button),
     h("p", { class: "muted small" }, isLogin
-      ? ["No account? ", h("a", { href: "register.html" }, "Register")]
-      : ["Already registered? ", h("a", { href: "login.html" }, "Log in")]),
+      ? ["No account? ", h("a", { href: `register.html${keep}` }, "Register")]
+      : ["Already registered? ", h("a", { href: `login.html${keep}` }, "Log in")]),
     noAdmin ? h("p", { class: "muted small" }, "No admin account exists yet. ", h("a", { href: "setup.html" }, "Run the one-time admin setup"), ".") : null));

@@ -1,6 +1,8 @@
 import { h, $ } from "../util.js";
 import { LIMITS } from "../config.js";
 import { initPage } from "../layout.js";
+import { TOOLS, searchTools, suggestTools, withFile } from "../tools.js";
+import { putHandoff } from "../handoff.js";
 
 const user = await initPage();
 const start = user ? "operations.html" : "register.html";
@@ -9,7 +11,9 @@ const startText = user ? "Open Operations" : "Create free account";
 const section = (id, cls, ...children) => h("section", { id, class: `section reveal ${cls || ""}` }, ...children);
 const heading = (kicker, title, text) => h("div", { class: "section-head" },
   h("span", { class: "kicker" }, kicker), h("h2", null, title), text ? h("p", { class: "lead" }, text) : null);
-const feature = (tag, title, text, href) => h("a", { class: "feature", href }, h("span", { class: "chip" }, tag), h("h3", null, title), h("p", null, text));
+const feature = (t) => h("a", { class: "feature", href: t.href, "data-id": t.id },
+  h("span", { class: "feature-icon", "aria-hidden": "true" }, t.icon),
+  h("span", { class: "feature-copy" }, h("h3", null, t.title), h("p", null, t.text)));
 const step = (n, title, text) => h("div", { class: "step" }, h("span", { class: "step-n" }, n), h("h3", null, title), h("p", null, text));
 const shield = (title, text) => h("div", { class: "shield" }, h("span", { class: "tick", "aria-hidden": "true" }, "\u2713"), h("div", null, h("h3", null, title), h("p", null, text)));
 const faq = (q, a) => h("details", { class: "faq" }, h("summary", null, q), h("p", null, a));
@@ -17,10 +21,10 @@ const plan = (name, price, items, cta, featured) => h("div", { class: `plan ${fe
   featured ? h("span", { class: "plan-tag" }, "Most popular") : null,
   h("h3", null, name), h("div", { class: "plan-price" }, price), h("ul", null, items.map((i) => h("li", null, i))), cta);
 
-const hero = h("section", { class: "hero" },
+const hero = h("section", { class: "hero hero-compact" },
   h("div", { class: "hero-text" },
     h("span", { class: "kicker" }, "PDF \u00b7 Word \u00b7 Excel \u00b7 OCR"),
-    h("h1", null, "Every document tool you need, in one secure place."),
+    h("h1", null, "Every document tool you need, all in one place."),
     h("p", { class: "lead" }, "Compress, convert, scan-to-text and edit your files in seconds. Everything runs in your browser, so your originals stay on your device."),
     h("div", { class: "hero-cta" },
       h("a", { class: "btn big", href: start }, startText),
@@ -38,23 +42,54 @@ const stats = h("section", { class: "stats-strip reveal" },
   [["7", "tools in one app"], ["3", "compression levels"], ["3", "OCR languages"], ["0", "originals uploaded"]].map(([n, t]) =>
     h("div", null, h("strong", null, n), h("span", null, t))));
 
+// ----- tools: search box, smart drop and the tile grid -----
+const grid = h("div", { class: "feature-grid" }, TOOLS.map(feature));
+const search = h("input", { type: "search", id: "tool-search", placeholder: "Search: merge, shrink, scan, sign...", "aria-label": "Search tools", autocomplete: "off" });
+const noMatch = h("p", { class: "muted small tool-none", hidden: true }, "No tool matches that. Try \"compress\", \"merge\" or \"convert\".");
+const tileById = new Map([...grid.children].map((el) => [el.dataset.id, el]));
+search.addEventListener("input", () => {
+  const ranked = searchTools(search.value);
+  const hits = new Set(ranked.map((t) => t.id));
+  // Best matches first, the rest stay hidden.
+  grid.append(...ranked.map((t) => tileById.get(t.id)), ...TOOLS.filter((t) => !hits.has(t.id)).map((t) => tileById.get(t.id)));
+  tileById.forEach((el, id) => { el.hidden = !hits.has(id); });
+  noMatch.hidden = hits.size > 0;
+});
+search.addEventListener("keydown", (e) => {
+  const best = search.value.trim() ? searchTools(search.value)[0] : null;
+  if (e.key === "Enter" && best) { e.preventDefault(); location.href = best.href; }
+});
+
+// Smart drop: drop any file and get a list of what can be done with it. The file is handed to the next page inside the browser.
+const smartInput = h("input", { type: "file", id: "smart-file", class: "visually-hidden", accept: ".pdf,.docx,.xlsx,.jpg,.jpeg" });
+const sdTitle = h("strong", null, "Not sure? Drop a file here");
+const sdHint = h("span", { class: "muted small" }, "We will suggest what to do with it.");
+const smartDrop = h("label", { class: "smart-drop", for: "smart-file" }, h("span", { class: "drop-icon", "aria-hidden": "true" }, "\u2191"), h("span", { class: "sd-copy" }, sdTitle, sdHint));
+const suggestions = h("div", { class: "suggest", hidden: true });
+function offer(file) {
+  const tools = suggestTools(file.name);
+  sdTitle.textContent = file.name;
+  sdHint.textContent = tools.length ? "What do you want to do with it?" : "That file type is not supported. SmartFile works with PDF, Word, Excel and JPG files.";
+  smartDrop.classList.toggle("has-file", tools.length > 0);
+  suggestions.hidden = !tools.length;
+  suggestions.replaceChildren(...tools.map((t) => h("button", { type: "button", class: "chip", onclick: async () => {
+    try { await putHandoff(file); location.href = withFile(t.href); } catch { location.href = t.href; }
+  } }, `${t.icon} ${t.title}`)));
+}
+smartInput.addEventListener("change", () => smartInput.files[0] && offer(smartInput.files[0]));
+["dragenter", "dragover"].forEach((t) => smartDrop.addEventListener(t, (e) => { e.preventDefault(); smartDrop.classList.add("over"); }));
+["dragleave", "drop"].forEach((t) => smartDrop.addEventListener(t, (e) => { e.preventDefault(); smartDrop.classList.remove("over"); }));
+smartDrop.addEventListener("drop", (e) => e.dataTransfer?.files?.[0] && offer(e.dataTransfer.files[0]));
+
 const features = section("features", "",
-  heading("What you can do", "Powerful tools, zero hassle", "Pick an operation, drop your file, and download the result."),
-  h("div", { class: "feature-grid" },
-    feature("ZIP", "Compress", "Shrink PDF, Word and Excel files with Low, Medium or High compression.", "operations.html"),
-    feature("DOC", "Word to PDF", "Turn .docx documents into clean, shareable PDFs.", "operations.html"),
-    feature("XLS", "Excel to PDF", "Convert every sheet of a workbook into landscape PDF pages.", "operations.html"),
-    feature("JPG", "JPG to PDF", "Turn a photo or scan into a neat A4 PDF page.", "operations.html"),
-    feature("W", "PDF to Word", "Get editable Word text from PDFs, scanned pages included.", "operations.html"),
-    feature("OCR", "OCR", "Make scanned PDFs searchable in English, Arabic or German.", "operations.html"),
-    feature("EDIT", "PDF Editor", "Change, add or erase text directly on the page of a PDF.", "editor.html"),
-    feature("ORG", "Page Organizer", "Drag pages into a new order, rotate, duplicate or delete them.", "editor.html"),
-    feature("LOG", "History & dashboard", "See every result, download it again and track space saved.", user ? "history.html" : "register.html")));
+  heading("What you can do", "What do you want to do?", "Search, pick a tool, or drop a file and we will suggest one."),
+  h("div", { class: "tool-finder" }, search, smartDrop, smartInput, suggestions),
+  noMatch, grid);
 
 const how = section("how", "alt",
   heading("How it works", "Three steps, no learning curve"),
   h("div", { class: "steps" },
-    step("1", "Choose an operation", "Compress, convert, run OCR or open the PDF Editor."),
+    step("1", "Choose what to do", "Search for it, click a tile, or drop a file and let SmartFile suggest."),
     step("2", "Drop your file", "Processing starts in your browser with a live progress bar."),
     step("3", "Download the result", "Your finished file is saved to your history for later.")));
 
@@ -94,7 +129,7 @@ const questions = section("faq", "",
   h("div", { class: "faq-list" },
     faq("Is my file uploaded anywhere?", "Your original file is processed locally in your browser. Only the finished result is saved to your private history so you can download it again."),
     faq("Which files are supported?", "PDF, Word (.docx) and Excel (.xlsx). Each operation shows exactly which formats it accepts."),
-    faq("Can I edit text inside a PDF?", "Yes. Open the PDF Editor, click a line of text to change it, add new text anywhere, or erase an area. You can also reorder, rotate and duplicate pages."),
+    faq("Can I edit a PDF?", "Yes. Change, add or erase text, draw a signature, highlight or underline, delete pictures, add a watermark, merge several PDFs and reorder, rotate or delete pages. Your edits are auto-saved in this browser until you download."),
     faq("How do I get VIP or admin access?", "VIP comes from a subscription. Admin accounts are created by the site owner with a private setup key.")));
 
 const cta = section("cta", "cta",
@@ -102,7 +137,7 @@ const cta = section("cta", "cta",
   h("p", { class: "lead" }, "Join in seconds. No credit card needed."),
   h("a", { class: "btn big light", href: start }, startText));
 
-$("#app").replaceChildren(hero, stats, features, how, security, levels, plans, questions, cta);
+$("#app").replaceChildren(hero, features, security, how, levels, plans, questions, cta);
 
 // Reveal sections as they scroll into view.
 const items = document.querySelectorAll(".reveal");
