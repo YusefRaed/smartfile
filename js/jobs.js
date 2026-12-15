@@ -108,13 +108,13 @@ async function createImagesJob(user,files,progress){
 }
 export async function createJob(user,file,op,opts={},progress=()=>{}){
  if(op==='jpg_to_pdf'&&Array.isArray(file))return createImagesJob(user,file,progress);
- assertRole(user);const {level='medium',lang='eng'}=opts;const lim=limitsFor(user.role);
+ assertRole(user);const {level='medium',lang='eng',targetBytes=0}=opts;const lim=limitsFor(user.role);
  if(!(op in OPS)||!(level in LEVELS)||(op==='ocr'&&!(lang in OCR_LANGS)))throw new AppError('Invalid options.');
  if(!file?.name)throw new AppError('Choose a file first.');const name=file.name.split(/[\\/]/).pop();const ext=name.includes('.')?name.split('.').pop().toLowerCase():'';
  if(!OPS[op].inputs.includes(ext))throw new AppError(`${OPS[op].label} accepts only: ${OPS[op].inputs.map(x=>'.'+x).join(', ')} files.`);
  try{await P.validateFile(file,ext,lim.max_mb*1048576);}catch(e){throw new AppError(e.message+(e.message.includes('too large')&&user.role==='user'?` VIP allows ${LIMITS.vip.maxMb} MB.`:''),e.status);}
  const outExt=OPS[op].out||ext;let output=null,note=null,error=null;
- try{const result=await P.run(op,file,{level,lang,maxOcrPages:lim.ocr_pages},progress);output=result.blob;note=result.note;}catch(e){error=e instanceof AppError?e.message:'Processing failed. The file may be corrupted or unsupported.';if(error.includes('OCR is limited')&&user.role==='user')error+=` VIP allows ${LIMITS.vip.ocrPages} pages.`;}
+ try{const result=await P.run(op,file,{level,lang,maxOcrPages:lim.ocr_pages,targetBytes:op==='compress'?targetBytes:0},progress);output=result.blob;note=result.note;}catch(e){error=e instanceof AppError?e.message:'Processing failed. The file may be corrupted or unsupported.';if(error.includes('OCR is limited')&&user.role==='user')error+=` VIP allows ${LIMITS.vip.ocrPages} pages.`;}
  const stem=name.replace(/\.[^.]+$/,'').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').slice(0,80)||'file';const download_name=op==='compress'?`${stem}-compressed.${ext}`:op==='ocr'?`${stem}-ocr.pdf`:`${stem}.${outExt}`;
  const base64=output? await blobToBase64(output):null;
  const d=await apiPost('/jobs',{file_name:name,format:ext,size_bytes:file.size,operation:op,options:op==='compress'?{level}:op==='ocr'||op==='pdf_to_word'?{language:lang}:{},output_base64:base64,output_format:outExt,download_name,error_message:error});

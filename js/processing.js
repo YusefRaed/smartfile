@@ -1,7 +1,8 @@
 import { prepareForOcr, collectLines, paragraphsFromLines, addTextLayer } from "./ocrEngine.js";
 import { LEVELS } from "./config.js";
+import { fitToTarget } from "./targetSize.js";
 import { buildImagesPdf } from "./imagePdf.js";
-import { AppError, h, loadScript } from "./util.js";
+import { AppError, fmtBytes, h, loadScript } from "./util.js";
 
 const noop = () => {};
 const MB = 1048576;
@@ -242,7 +243,7 @@ export async function compressPdf(file, level, progress = noop) {
   await loadScript("pdf-lib.min.js");
   const lib = PDFLib;
   const { PDFDocument, PDFName, PDFRawStream, PDFDict, PDFArray } = lib;
-  const { quality, maxDim, dpi } = LEVELS[level];
+  const { quality, maxDim, dpi } = typeof level === "object" ? level : LEVELS[level];
   let doc;
   try {
     doc = await PDFDocument.load(new Uint8Array(await file.arrayBuffer()), { updateMetadata: false });
@@ -417,7 +418,7 @@ async function hasTransparencyOrFlatColours(bytes) {
 
 export async function compressOffice(file, level, progress = noop) {
   await loadScript("jszip.min.js");
-  const { quality, maxDim, dpi } = LEVELS[level];
+  const { quality, maxDim, dpi } = typeof level === "object" ? level : LEVELS[level];
   const zip = await JSZip.loadAsync(file);
   const media = Object.keys(zip.files).filter((n) => /\/media\/.+\.(jpe?g|png)$/i.test(n));
   const printed = await printedSizes(zip);
@@ -808,7 +809,7 @@ export async function pdfToWord(file, lang, progress = noop) {
   return { blob: await buildDocx(pages), note: needs.length ? `Converted. ${needs.length} scanned page(s) were read with OCR.` : "Converted successfully (text only, layout is simplified)." };
 }
 
-export async function run(op, file, { level = "medium", lang = "eng", maxOcrPages = 10, maxBytes = Infinity } = {}, progress = noop) {
+export async function run(op, file, { level = "medium", lang = "eng", maxOcrPages = 10, maxBytes = Infinity, targetBytes = 0 } = {}, progress = noop) {
   if (op === "jpg_to_pdf") {
     const count = Array.isArray(file) ? file.length : 1;
     const blob = await jpgToPdf(file, progress, { maxBytes });
@@ -816,6 +817,13 @@ export async function run(op, file, { level = "medium", lang = "eng", maxOcrPage
     return { blob, note };
   }
   const ext = file.name.split(".").pop().toLowerCase();
+  if (op === "compress" && targetBytes > 0) {
+    const fn = ext === "pdf" ? compressPdf : compressOffice;
+    const r = await fitToTarget(file.size, targetBytes, level, (params, i) => fn(file, params, (s) => progress({ ...s, label: `Try ${i + 1}: ${s?.label || "compressing"}` })), (i, n) => progress({ label: `Trying setting ${i} of ${n}...`, fraction: (i - 1) / n }));
+    if (r.already) return { blob: file.slice(0, file.size, file.type), note: `Your file is already under ${fmtBytes(targetBytes)}, so it was left as it is.` };
+    if (!r.blob || r.blob.size >= file.size) return { blob: file.slice(0, file.size, file.type), note: "This file cannot be made smaller." };
+    return { blob: r.blob, note: r.fits ? `Compressed to ${fmtBytes(r.blob.size)} (target ${fmtBytes(targetBytes)}).` : `Could not reach ${fmtBytes(targetBytes)}. This is the smallest possible: ${fmtBytes(r.blob.size)}.` };
+  }
   if (op === "compress") {
     const blob = ext === "pdf" ? await compressPdf(file, level, progress) : await compressOffice(file, level, progress);
     if (blob.size >= file.size) return { blob: file.slice(0, file.size, file.type), note: "File is already well optimised." };

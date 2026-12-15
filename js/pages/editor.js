@@ -818,8 +818,17 @@ async function renderEditPage() {
     for (const k of sig.strokes) svg.append(sv("polyline", { points: k.pts.map(([u, v]) => `${u},${sig.h0 - v}`).join(" "), fill: "none", stroke: `rgb(${k.color.join(",")})`, "stroke-width": k.width, "stroke-linecap": "round", "stroke-linejoin": "round" }));
     const handle = h("span", { class: "sig-handle", title: "Drag to resize", "aria-label": "Resize signature" });
     const del = h("button", { type: "button", class: "mini-x", title: "Remove", "aria-label": "Remove signature", onclick: () => { const s2 = stateFor(true); s2.sigs = s2.sigs.filter((g) => g !== item); box.remove(); updatePending(); } }, "\u00d7");
-    const box = h("div", { class: "sig-box", title: "Drag to move" }, svg, handle, del);
-    const place = () => Object.assign(box.style, { left: `${vx}px`, top: `${vy}px`, width: `${wpx}px`, height: `${hpx}px` });
+    const sizeNote = h("span", { class: "sig-pct" });
+    const slider = h("input", { type: "range", class: "sig-slider", min: "40", step: "1", "aria-label": "Signature size" });
+    const mkBtn = (txt, label, d) => h("button", { type: "button", class: "sig-step", title: label, "aria-label": label, onclick: () => setWidth(wpx * d) }, txt);
+    const sizer = h("div", { class: "sig-size" }, mkBtn("\u2212", "Smaller", 0.9), slider, mkBtn("+", "Bigger", 1.1), sizeNote);
+    const box = h("div", { class: "sig-box", tabindex: "0", title: "Drag to move. Use the corner, the slider or the +/- keys to resize." }, svg, handle, del, sizer);
+    const place = () => {
+      Object.assign(box.style, { left: `${vx}px`, top: `${vy}px`, width: `${wpx}px`, height: `${hpx}px` });
+      slider.max = String(Math.round(css.width)); slider.value = String(Math.round(wpx));
+      sizeNote.textContent = `${Math.round((wpx / css.width) * 100)}%`;
+      box.classList.toggle("ctl-above", vy + hpx + 46 > css.height && vy > 46);
+    };
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
     const begin = (e, onMove, onEnd) => {
       e.preventDefault(); e.stopPropagation();
@@ -829,9 +838,24 @@ async function renderEditPage() {
       const up = () => { t.removeEventListener("pointermove", move); t.removeEventListener("pointerup", up); t.removeEventListener("pointercancel", up); onEnd(); };
       t.addEventListener("pointermove", move); t.addEventListener("pointerup", up); t.addEventListener("pointercancel", up);
     };
-    const commit = () => { item.w = wpx / scale; item.h = hpx / scale; const [px, py] = css.convertToPdfPoint(vx, vy + hpx); item.x = px; item.y = py; updatePending(); };
+    const rememberW = () => { try { localStorage.setItem(`sf_sigw_${sessionKey}`, String(Math.round(item.w))); } catch { /* ignore */ } };
+    const commit = () => { item.w = wpx / scale; item.h = hpx / scale; const [px, py] = css.convertToPdfPoint(vx, vy + hpx); item.x = px; item.y = py; rememberW(); updatePending(); };
+    // Resize from the centre-left anchor: keeps the signature on the page and the same shape.
+    const setWidth = (w) => {
+      wpx = clamp(w, 24, css.width); hpx = (wpx * sig.h0) / sig.w0;
+      if (hpx > css.height) { hpx = css.height; wpx = (hpx * sig.w0) / sig.h0; }
+      vx = clamp(vx, 0, css.width - wpx); vy = clamp(vy, 0, css.height - hpx); place(); commit();
+    };
+    slider.addEventListener("input", () => setWidth(Number(slider.value)));
+    box.addEventListener("keydown", (e) => {
+      if (e.target !== box) return;
+      if (e.key === "+" || e.key === "=") { e.preventDefault(); setWidth(wpx * 1.1); }
+      else if (e.key === "-" || e.key === "_") { e.preventDefault(); setWidth(wpx * 0.9); }
+      else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); del.click(); }
+    });
     box.addEventListener("pointerdown", (e) => {
-      if (e.target.closest(".sig-handle, .mini-x")) return;
+      if (e.target.closest(".sig-handle, .mini-x, .sig-size")) return;
+      box.focus({ preventScroll: true });
       const ox = vx, oy = vy;
       begin(e, (dx, dy) => { vx = clamp(ox + dx, 0, css.width - wpx); vy = clamp(oy + dy, 0, css.height - hpx); place(); }, commit);
     });
@@ -844,7 +868,8 @@ async function renderEditPage() {
   };
   pageCtx = {
     placeSig(sig) {
-      const w = Math.min(180, (css.width / scale) * 0.35), hh = (w * sig.h0) / sig.w0;
+      let remembered = 0; try { remembered = Number(localStorage.getItem(`sf_sigw_${sessionKey}`)) || 0; } catch { /* ignore */ }
+      const w = Math.min(remembered || 180, (css.width / scale) * 0.9), hh = (w * sig.h0) / sig.w0;
       const [cx, cy] = css.convertToPdfPoint(css.width / 2, css.height / 2);
       const item = { seq: nextKey(), x: cx - w / 2, y: cy - hh / 2, w, h: hh, sig };
       stateFor(true).sigs.push(item);
@@ -852,7 +877,6 @@ async function renderEditPage() {
       updatePending();
     },
   };
-  for (const a of st?.added || []) addBox(a);
   for (const a of st?.added || []) addBox(a);
   for (const g of st?.sigs || []) addSig(g);
   for (const c of st?.covers || []) coverBox(c);

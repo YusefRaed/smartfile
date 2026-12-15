@@ -8,6 +8,7 @@ import { alertBox, select } from "../ui.js";
 import { TOOLS } from "../tools.js";
 import { putHandoff, takeHandoff } from "../handoff.js";
 import { startEstimate } from "../estimate.js";
+import { parseTarget } from "../targetSize.js";
 import { uniqueName, summarizeBatch, limitFiles } from "../batch.js";
 
 const user = await initPage({ access: "user" });
@@ -43,7 +44,12 @@ const estBox = h("div", { class: "est-box", hidden: true, "aria-live": "polite" 
 const markEstimateRow = () => Object.entries(estRows).forEach(([k, li]) => li.classList.toggle("on", k === levelSelect.value));
 levelSelect.addEventListener("change", markEstimateRow);
 langSelect.addEventListener("change", () => store.set("sf_lang", langSelect.value));
-const levelBox = h("div", null, h("label", { for: "level" }, "Compression level"), levelSelect, estBox);
+const targetInput = h("input", { id: "target", type: "text", inputmode: "text", placeholder: "e.g. 200 KB or 1.5 MB", autocomplete: "off", maxlength: "12" });
+const targetBytes = () => parseTarget(targetInput.value) || 0;
+const levelBox = h("div", null, h("label", { for: "level" }, "Compression level"), levelSelect, estBox,
+  h("label", { for: "target", class: "target-label" }, "Or compress to an exact size (optional)"), targetInput,
+  h("p", { class: "muted small" }, "Type a size such as 200 KB or 1.5 MB. SmartFile tries stronger settings until the file fits, starting from the level above. Leave empty for the normal level."));
+const targetProblem = () => (opSelect.value === "compress" && targetInput.value.trim() && !parseTarget(targetInput.value) ? "Enter a size like 200 KB or 1.5 MB (at least 10 KB), or clear the field." : null);
 const langBox = h("div", null, h("label", { for: "lang" }, "Document language"), langSelect,
   h("p", { class: "muted small" }, `Adds a searchable text layer to scanned PDFs. Max ${limits.ocr_pages} pages.`));
 const fileLabel = h("label", { for: "file" });
@@ -237,7 +243,7 @@ async function runBatch() {
     if (batch.cancel) { batch.items.slice(i).forEach((x) => { x.status = "skipped"; }); break; }
     it.status = "working"; renderBatch();
     try {
-      const out = await createJob(user, it.file, op, { level: levelSelect.value, lang: langSelect.value }, ({ label, fraction }) => { bar.value = fraction; barLabel.textContent = `File ${i + 1} of ${n}: ${label}`; });
+      const out = await createJob(user, it.file, op, { level: levelSelect.value, lang: langSelect.value, targetBytes: opSelect.value === "compress" ? targetBytes() : 0 }, ({ label, fraction }) => { bar.value = fraction; barLabel.textContent = `File ${i + 1} of ${n}: ${label}`; });
       if (out.error) { it.status = "failed"; it.msg = out.error; } else { it.status = "done"; it.job = out.job; it.msg = out.message; }
     } catch (err) { it.status = "failed"; it.msg = err.message || "Failed"; }
     renderBatch();
@@ -289,13 +295,14 @@ async function submit(e) {
   resultBox.replaceChildren();
   if (isJpgMode() ? !images.length : !file) return errorBox.append(alertBox("error", isJpgMode() ? "Choose at least one picture first." : "Choose a file first."));
   stopEstimate(); // never compete with the real work
+  const tp = targetProblem(); if (tp) { errorBox.replaceChildren(alertBox("error", tp)); return; }
   if (!isJpgMode() && picked.length > 1) return runBatch();
   setBusy(true);
   const op = opSelect.value, ext = (isJpgMode() ? "jpg" : file.name.split(".").pop()).toLowerCase();
   const ctx = { op, pdfOut: ["word_to_pdf", "excel_to_pdf", "jpg_to_pdf", "ocr"].includes(op) || (op === "compress" && ext === "pdf") };
   let outcome = null, error = "";
   try {
-    outcome = await createJob(user, file, opSelect.value, { level: levelSelect.value, lang: langSelect.value }, ({ label, fraction }) => {
+    outcome = await createJob(user, file, opSelect.value, { level: levelSelect.value, lang: langSelect.value, targetBytes: opSelect.value === "compress" ? targetBytes() : 0 }, ({ label, fraction }) => {
       bar.value = fraction;
       barLabel.textContent = label;
     });

@@ -637,7 +637,23 @@ html[data-theme="dark"] .badge-status.failed { background: #4b1b27; color: #ffb3
 .sig-box { position: absolute; cursor: move; touch-action: none; outline: 1px dashed transparent; }
 .sig-box:hover, .sig-box:focus-within { outline-color: var(--primary); }
 .sig-box svg { display: block; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
-.sig-handle { position: absolute; right: -7px; bottom: -7px; width: 14px; height: 14px; border-radius: 4px; background: var(--primary); cursor: nwse-resize; touch-action: none; }
+.sig-handle { position: absolute; right: -11px; bottom: -11px; width: 22px; height: 22px; border-radius: 6px; background: var(--primary); cursor: nwse-resize; touch-action: none; box-shadow: 0 0 0 3px var(--surface); }
+.sig-handle::after { content: ""; position: absolute; inset: 5px; border-right: 2px solid #fff; border-bottom: 2px solid #fff; opacity: .9; }
+@media (pointer: coarse) { .sig-handle { width: 30px; height: 30px; right: -15px; bottom: -15px; } }
 .sig-box .mini-x { position: absolute; top: -10px; right: -10px; }
 .sig-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 @media (max-width: 560px) { .batch-item { grid-template-columns: minmax(0, 1fr) auto; } }
+
+/* ===== compress to a target size ===== */
+.target-label { margin-top: 12px; display: block; }
+#target { width: 100%; max-width: 260px; }
+
+/* ===== signature size controls ===== */
+.sig-box { outline: 1px dashed var(--primary); }
+.sig-box:focus { outline-style: solid; }
+.sig-size { display: none; position: absolute; left: 50%; top: calc(100% + 16px); transform: translateX(-50%); align-items: center; gap: 6px; padding: 5px 8px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 4px 14px rgba(0,0,0,.18); cursor: default; white-space: nowrap; z-index: 5; }
+.sig-box.ctl-above .sig-size { top: auto; bottom: calc(100% + 12px); }
+.sig-box:hover .sig-size, .sig-box:focus .sig-size, .sig-box:focus-within .sig-size { display: flex; }
+.sig-slider { width: 120px; accent-color: var(--primary); }
+.sig-step { width: 30px; height: 30px; padding: 0; line-height: 1; font-size: 18px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
+.sig-pct { font-size: 12px; min-width: 34px; text-align: right; opacity: .75; }
