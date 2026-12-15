@@ -39,7 +39,7 @@ const hero = h("section", { class: "hero hero-compact" },
     h("div", { class: "pill p2" }, "Text recognised")));
 
 const stats = h("section", { class: "stats-strip reveal" },
-  [["7", "tools in one app"], ["3", "compression levels"], ["3", "OCR languages"], ["0", "originals uploaded"]].map(([n, t]) =>
+  [[String(TOOLS.length), "tools in one app"], ["3", "compression levels"], ["3", "OCR languages"], ["0", "originals uploaded"]].map(([n, t]) =>
     h("div", null, h("strong", null, n), h("span", null, t))));
 
 // ----- tools: search box, smart drop and the tile grid -----
@@ -61,7 +61,7 @@ search.addEventListener("keydown", (e) => {
 });
 
 // Smart drop: drop any file and get a list of what can be done with it. The file is handed to the next page inside the browser.
-const smartInput = h("input", { type: "file", id: "smart-file", class: "visually-hidden", accept: ".pdf,.docx,.xlsx,.jpg,.jpeg" });
+const smartInput = h("input", { type: "file", id: "smart-file", class: "visually-hidden", accept: ".pdf,.docx,.xlsx,.jpg,.jpeg,.png" });
 const sdTitle = h("strong", null, "Not sure? Drop a file here");
 const sdHint = h("span", { class: "muted small" }, "We will suggest what to do with it.");
 const smartDrop = h("label", { class: "smart-drop", for: "smart-file" }, h("span", { class: "drop-icon", "aria-hidden": "true" }, "\u2191"), h("span", { class: "sd-copy" }, sdTitle, sdHint));
@@ -69,7 +69,7 @@ const suggestions = h("div", { class: "suggest", hidden: true });
 function offer(file) {
   const tools = suggestTools(file.name);
   sdTitle.textContent = file.name;
-  sdHint.textContent = tools.length ? "What do you want to do with it?" : "That file type is not supported. SmartFile works with PDF, Word, Excel and JPG files.";
+  sdHint.textContent = tools.length ? "What do you want to do with it?" : "That file type is not supported. SmartFile works with PDF, Word, Excel, JPG and PNG files.";
   smartDrop.classList.toggle("has-file", tools.length > 0);
   suggestions.hidden = !tools.length;
   suggestions.replaceChildren(...tools.map((t) => h("button", { type: "button", class: "chip", onclick: async () => {

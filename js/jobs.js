@@ -95,7 +95,7 @@ async function createImagesJob(user,files,progress){
  if(!files.length)throw new AppError('Choose at least one picture first.');
  if(files.length>MAX_IMAGES)throw new AppError(`Choose up to ${MAX_IMAGES} pictures at a time.`);
  for(const f of files){const ext=f.name.includes('.')?f.name.split('.').pop().toLowerCase():'';
-  if(!OPS.jpg_to_pdf.inputs.includes(ext))throw new AppError(`"${f.name}" is not a JPG. JPG to PDF accepts only: ${OPS.jpg_to_pdf.inputs.map(x=>'.'+x).join(', ')} files.`);
+  if(!OPS.jpg_to_pdf.inputs.includes(ext))throw new AppError(`"${f.name}" is not a JPG or PNG. This tool accepts only: ${OPS.jpg_to_pdf.inputs.map(x=>'.'+x).join(', ')} files.`);
   try{await P.validateFile(f,ext,lim.max_mb*1048576);}catch(e){throw new AppError(`"${f.name}": ${e.message}`+(e.message.includes('too large')&&user.role==='user'?` VIP allows ${LIMITS.vip.maxMb} MB.`:''),e.status);}}
  let output=null,note=null,error=null;
  try{const r=await P.run('jpg_to_pdf',files,{maxBytes:lim.max_mb*1048576},progress);output=r.blob;note=r.note;}catch(e){error=e instanceof AppError?e.message:'Processing failed. A picture may be corrupted or unsupported.';if(error.includes('limit')&&user.role==='user')error+=` VIP allows ${LIMITS.vip.maxMb} MB.`;}
@@ -134,4 +134,14 @@ export async function recordJob(user,file,op,blob,{note=null}={}){
  const download_name=`${stem}-${op==='edit_pdf'?'edited':'organized'}.pdf`;
  const d=await apiPost('/jobs',{file_name:name,format:'pdf',size_bytes:file.size,operation:op,options:{},output_base64:await blobToBase64(blob),output_format:'pdf',download_name,error_message:null});
  return {job:d.job,message:note||d.message,download_name};
+}
+
+// Save a result of the PDF Tools page (split, crop, ...) to the user's history. The file is already downloaded; this only adds the History entry.
+export async function recordResult(user,file,op,blob,{download_name,output_format,options={}}){
+ assertRole(user);if(!(op in OPS))throw new AppError('Invalid options.');
+ const lim=limitsFor(user.role);
+ if(blob&&blob.size>lim.max_mb*1048576)throw new AppError(`The result is larger than your ${lim.max_mb} MB limit, so it was downloaded but not added to History.`,413);
+ const name=file.name.split(/[\\/]/).pop();
+ const d=await apiPost('/jobs',{file_name:name,format:'pdf',size_bytes:file.size,operation:op,options,output_base64:blob?await blobToBase64(blob):null,output_format:output_format||'pdf',download_name,error_message:null});
+ return {job:d.job};
 }

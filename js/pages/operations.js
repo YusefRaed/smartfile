@@ -61,14 +61,14 @@ const dropzone = h("label", { class: "dropzone", for: "file" }, h("span", { clas
 let images = [];
 const imageBox = h("div", { class: "img-list-box" });
 const isJpgMode = () => opSelect.value === "jpg_to_pdf";
-const isJpg = (f) => /\.jpe?g$/i.test(f.name);
+const isJpg = (f) => /\.(jpe?g|png)$/i.test(f.name);
 function addImages(fileList) {
   const picked = [...fileList];
   const good = picked.filter(isJpg);
   const room = MAX_IMAGES - images.length;
   images = [...images, ...good.slice(0, Math.max(0, room))];
   errorBox.replaceChildren();
-  if (good.length < picked.length) errorBox.append(alertBox("error", `${picked.length - good.length} file(s) skipped: JPG to PDF accepts only .jpg or .jpeg pictures.`));
+  if (good.length < picked.length) errorBox.append(alertBox("error", `${picked.length - good.length} file(s) skipped: JPG / PNG to PDF accepts only .jpg, .jpeg or .png pictures.`));
   else if (good.length > room) errorBox.append(alertBox("error", `Only ${MAX_IMAGES} pictures fit in one PDF. ${good.length - room} were not added.`));
   renderImages();
 }

@@ -29,7 +29,7 @@ function renderNav(user) {
   const nav = $("#nav");
   nav.replaceChildren(h("a", { class: "brand", href: "index.html" }, h("span", { class: "logo", "aria-hidden": "true" }, "S"), "SmartFile"));
   if (user) {
-    nav.append(link("dashboard.html", "Dashboard"), link("operations.html", "Operations"), link("editor.html", "PDF Editor"), link("history.html", "History"), link("vip.html", "VIP"), link("feedback.html", "Feedback"));
+    nav.append(link("dashboard.html", "Dashboard"), link("operations.html", "Operations"), link("editor.html", "PDF Editor"), link("tools.html", "PDF Tools"), link("history.html", "History"), link("vip.html", "VIP"), link("feedback.html", "Feedback"));
     if (user.role === "admin") nav.append(link("admin.html", "Admin"));
     nav.append(h("span", { class: "spacer" }), h("span", { class: `badge role-${user.role}` }, ROLE_LABEL[user.role]),
       h("span", { class: "muted small hide-mobile" }, user.email),

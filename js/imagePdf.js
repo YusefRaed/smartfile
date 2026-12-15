@@ -1,4 +1,4 @@
-// JPG to PDF core. The JPEG bytes are embedded as they are (no quality loss);
+// JPG / PNG to PDF core. The JPEG bytes are embedded as they are (no quality loss);
 // EXIF rotation (phone photos) is applied with a PDF transform.
 
 export function exifOrientation(bytes) {
@@ -34,7 +34,8 @@ const MATRIX = [
 
 // One A4 page, portrait or landscape to match the picture, centred with a margin.
 async function addImagePage(lib, pdf, bytes) {
-  const img = await pdf.embedJpg(bytes);
+  const isPng = bytes[0] === 0x89 && bytes[1] === 0x50;
+  const img = isPng ? await pdf.embedPng(bytes) : await pdf.embedJpg(bytes);
   const o = exifOrientation(bytes);
   const [iw, ih] = o > 4 ? [img.height, img.width] : [img.width, img.height];
   const [pageW, pageH] = iw > ih ? [841.89, 595.28] : [595.28, 841.89];
@@ -61,7 +62,7 @@ export async function buildImagesPdf(lib, list) {
     try {
       await addImagePage(lib, pdf, item.bytes);
     } catch {
-      throw new Error(`"${item.name || "An image"}" is not a valid JPG file.`);
+      throw new Error(`"${item.name || "An image"}" is not a valid JPG or PNG file.`);
     }
   }
   return pdf.save();

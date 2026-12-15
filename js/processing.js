@@ -20,6 +20,11 @@ export async function validateFile(file, ext, limitBytes) {
     if (a !== 0xff || b !== 0xd8 || c !== 0xff) throw new AppError("This is not a valid JPG file.");
     return;
   }
+  if (ext === "png") {
+    const sig = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+    if (sig[0] !== 0x89 || sig[1] !== 0x50 || sig[2] !== 0x4e || sig[3] !== 0x47) throw new AppError("This is not a valid PNG file.");
+    return;
+  }
   await loadScript("jszip.min.js");
   let zip;
   try {
@@ -48,6 +53,17 @@ async function reencode(bytes, mime, { quality, maxDim, jpeg }) {
   bmp.close();
   const blob = await canvas.convertToBlob({ type: jpeg ? "image/jpeg" : "image/png", quality });
   return { blob, w, h: hgt };
+}
+
+const isPngBytes = (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+async function flattenPng(bytes) {
+  const bmp = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+  const canvas = new OffscreenCanvas(bmp.width, bmp.height), ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, bmp.width, bmp.height);
+  ctx.drawImage(bmp, 0, 0);
+  bmp.close();
+  return canvas.convertToBlob({ type: "image/png" });
 }
 
 async function inflate(bytes) {
@@ -584,9 +600,13 @@ export async function jpgToPdf(files, progress = noop, { maxBytes = Infinity } =
     for (const f of list) {
       progress({ label: `${shrink ? "Reducing" : "Reading"} image ${++i} of ${list.length}`, fraction: (i / list.length) * 0.8 });
       let bytes = new Uint8Array(await f.arrayBuffer());
+      if (isPngBytes(bytes)) {
+        // PNG: transparent areas become white; the picture is stored as a lossless PNG.
+        try { bytes = new Uint8Array(await (await flattenPng(bytes)).arrayBuffer()); } catch { throw new AppError(`"${f.name}" is not a valid PNG file.`); }
+      }
       if (shrink) {
         try {
-          const small = new Uint8Array(await (await reencode(bytes, "image/jpeg", { quality: 0.8, maxDim: 2000, jpeg: true })).blob.arrayBuffer());
+          const small = new Uint8Array(await (await reencode(bytes, isPngBytes(bytes) ? "image/png" : "image/jpeg", { quality: 0.8, maxDim: 2000, jpeg: true })).blob.arrayBuffer());
           if (small.length < bytes.length) bytes = small;
         } catch { /* keep the original picture */ }
       }

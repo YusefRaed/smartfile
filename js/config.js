@@ -7,12 +7,19 @@ export const OPS = {
   compress: { label: "Compress", inputs: ["pdf", "docx", "xlsx"] },
   word_to_pdf: { label: "Word to PDF", inputs: ["docx"], out: "pdf" },
   excel_to_pdf: { label: "Excel to PDF", inputs: ["xlsx"], out: "pdf" },
-  jpg_to_pdf: { label: "JPG to PDF", inputs: ["jpg", "jpeg"], out: "pdf" },
+  jpg_to_pdf: { label: "JPG / PNG to PDF", inputs: ["jpg", "jpeg", "png"], out: "pdf" },
   pdf_to_word: { label: "PDF to Word", inputs: ["pdf"], out: "docx" },
   ocr: { label: "OCR (make scanned PDF searchable)", inputs: ["pdf"], out: "pdf" },
   // Recorded by the PDF Editor page (not offered on the Operations page).
   organize_pdf: { label: "PDF page organizer", inputs: ["pdf"], out: "pdf", hidden: true },
   edit_pdf: { label: "PDF editor", inputs: ["pdf"], out: "pdf", hidden: true },
+  // Recorded by the PDF Tools page (tools.html). out = the usual result type (a ZIP when there are several files).
+  split_pdf: { label: "Split PDF", inputs: ["pdf"], out: "pdf", hidden: true },
+  pdf_to_image: { label: "PDF to JPG/PNG", inputs: ["pdf"], out: "zip", hidden: true },
+  extract_images: { label: "Extract images", inputs: ["pdf"], out: "zip", hidden: true },
+  crop_pdf: { label: "Crop PDF", inputs: ["pdf"], out: "pdf", hidden: true },
+  page_numbers: { label: "Add page numbers", inputs: ["pdf"], out: "pdf", hidden: true },
+  compare_pdf: { label: "Compare PDFs", inputs: ["pdf"], out: "pdf", hidden: true },
 };
 export const LEVELS = {
   low: { quality: 0.8, maxDim: 2400, dpi: 200 },

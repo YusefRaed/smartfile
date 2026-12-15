@@ -6,11 +6,17 @@ export const JOB_OPS = {
   compress: ['pdf', 'docx', 'xlsx'],
   word_to_pdf: ['docx'],
   excel_to_pdf: ['xlsx'],
-  jpg_to_pdf: ['jpg', 'jpeg'],
+  jpg_to_pdf: ['jpg', 'jpeg', 'png'],
   pdf_to_word: ['pdf'],
   ocr: ['pdf'],
   organize_pdf: ['pdf'],
   edit_pdf: ['pdf'],
+  split_pdf: ['pdf'],
+  pdf_to_image: ['pdf'],
+  extract_images: ['pdf'],
+  crop_pdf: ['pdf'],
+  page_numbers: ['pdf'],
+  compare_pdf: ['pdf'],
 };
 export const COMPRESS_LEVELS = ['low', 'medium', 'high'];
 export const OCR_LANGS = ['eng', 'ara', 'deu', 'eng+ara', 'eng+deu'];
