@@ -318,7 +318,7 @@ function organizerView() {
     const n = totalPages(lanes);
     note.textContent = lanesChanged(lanes, docs.size, pdf?.numPages ?? 0)
       ? `${n} page${n === 1 ? "" : "s"} in the new document. Changes apply when you download or switch tabs.`
-      : "Drag pages to reorder them, or use the buttons on each page. Use Add PDF to merge more files.";
+      : "Drag pages to reorder them, or use the buttons on each page. Use the Merge box below to combine more PDFs.";
   };
   const redraw = () => { prune(); wrap.replaceChildren(...lanes.map(laneEl)); status(); markDirty(); };
   const set = (next) => { lanes = next; redraw(); };
@@ -359,7 +359,11 @@ function organizerView() {
 
   redraw();
   return h("div", null,
-    h("div", { class: "organize-bar" }, note, h("button", { type: "button", id: "add-pdf-btn", onclick: () => addPicker.click() }, "+ Add PDF"), addPicker),
+    h("div", { class: "organize-bar" }, note),
+    h("div", { class: "merge-box" },
+      h("span", { class: "merge-icon", "aria-hidden": "true" }, "\u29c9"),
+      h("div", { class: "merge-copy" }, h("strong", null, "Merge PDFs"), h("span", null, "Add one or more PDFs and combine them into a single file.")),
+      h("button", { type: "button", id: "add-pdf-btn", class: "merge-btn", onclick: () => addPicker.click() }, "+ Merge a PDF"), addPicker),
     wrap);
 }
 
@@ -979,7 +983,7 @@ $("#app").replaceChildren(root);
 pendingSession = await readSession();
 renderShell();
 loadSig();
-const startHint = START.hint === "merge" ? "To merge PDFs: open your first PDF, then press + Add PDF to bring in the others."
+const startHint = START.hint === "merge" ? "To merge PDFs: open your first PDF, then press + Merge a PDF to bring in the others."
   : START.tab === "watermark" ? "Open a PDF to add a watermark to every page."
     : params.get("tool") === "draw" ? "Open a PDF, then draw or sign right on the page."
       : params.get("tool") === "highlight" ? "Open a PDF, then drag across text to highlight it." : "";

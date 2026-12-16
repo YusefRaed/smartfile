@@ -13,7 +13,7 @@ import { splitPlan, pickPages, cleanStem, NUMBER_FORMATS, NUMBER_POSITIONS } fro
 const user = await initPage({ access: "user" });
 const { limits } = await me(user);
 const limitBytes = (user.role === "user" ? LIMITS.free : LIMITS.vip).maxMb * 1048576;
-const list = TOOLS.filter((t) => t.href.startsWith("tools.html"));
+const list = TOOLS.filter((t) => t.href.startsWith("tool.html"));
 const params = new URLSearchParams(location.search);
 let tool = list.some((t) => t.id === params.get("tool")) ? params.get("tool") : "split";
 let fileA = null, fileB = null, pagesA = 0, opts = {}, busy = false;

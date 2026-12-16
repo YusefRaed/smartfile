@@ -1,12 +1,12 @@
 import { h, $ } from "../util.js";
 import { LIMITS } from "../config.js";
 import { initPage } from "../layout.js";
-import { TOOLS, searchTools, suggestTools, withFile } from "../tools.js";
-import { putHandoff } from "../handoff.js";
+import { TOOLS } from "../tools.js";
+import { toolPicker } from "../toolPicker.js";
 
 const user = await initPage();
-const start = user ? "operations.html" : "register.html";
-const startText = user ? "Open Operations" : "Create free account";
+const start = user ? "tools.html" : "register.html";
+const startText = user ? "Browse all tools" : "Create free account";
 
 const section = (id, cls, ...children) => h("section", { id, class: `section reveal ${cls || ""}` }, ...children);
 const heading = (kicker, title, text) => h("div", { class: "section-head" },
@@ -28,7 +28,7 @@ const hero = h("section", { class: "hero hero-compact" },
     h("p", { class: "lead" }, "Compress, convert, scan-to-text and edit your files in seconds. Everything runs in your browser, so your originals stay on your device."),
     h("div", { class: "hero-cta" },
       h("a", { class: "btn big", href: start }, startText),
-      user ? h("a", { class: "btn big ghost", href: "editor.html" }, "Open PDF Editor") : h("a", { class: "btn big ghost", href: "login.html" }, "Log in"),
+      user ? h("a", { class: "btn big ghost", href: "#features" }, "Search tools") : h("a", { class: "btn big ghost", href: "login.html" }, "Log in"),
       h("a", { class: "btn big ghost", href: "#security" }, "How we protect files")),
     h("ul", { class: "hero-points" }, ["No installs", "Free to start", "Arabic, English, German OCR"].map((t) => h("li", null, t)))),
   h("div", { class: "hero-art", "aria-hidden": "true" },
@@ -42,49 +42,10 @@ const stats = h("section", { class: "stats-strip reveal" },
   [[String(TOOLS.length), "tools in one app"], ["3", "compression levels"], ["3", "OCR languages"], ["0", "originals uploaded"]].map(([n, t]) =>
     h("div", null, h("strong", null, n), h("span", null, t))));
 
-// ----- tools: search box, smart drop and the tile grid -----
-const grid = h("div", { class: "feature-grid" }, TOOLS.map(feature));
-const search = h("input", { type: "search", id: "tool-search", placeholder: "Search: merge, shrink, scan, sign...", "aria-label": "Search tools", autocomplete: "off" });
-const noMatch = h("p", { class: "muted small tool-none", hidden: true }, "No tool matches that. Try \"compress\", \"merge\" or \"convert\".");
-const tileById = new Map([...grid.children].map((el) => [el.dataset.id, el]));
-search.addEventListener("input", () => {
-  const ranked = searchTools(search.value);
-  const hits = new Set(ranked.map((t) => t.id));
-  // Best matches first, the rest stay hidden.
-  grid.append(...ranked.map((t) => tileById.get(t.id)), ...TOOLS.filter((t) => !hits.has(t.id)).map((t) => tileById.get(t.id)));
-  tileById.forEach((el, id) => { el.hidden = !hits.has(id); });
-  noMatch.hidden = hits.size > 0;
-});
-search.addEventListener("keydown", (e) => {
-  const best = search.value.trim() ? searchTools(search.value)[0] : null;
-  if (e.key === "Enter" && best) { e.preventDefault(); location.href = best.href; }
-});
-
-// Smart drop: drop any file and get a list of what can be done with it. The file is handed to the next page inside the browser.
-const smartInput = h("input", { type: "file", id: "smart-file", class: "visually-hidden", accept: ".pdf,.docx,.xlsx,.jpg,.jpeg,.png" });
-const sdTitle = h("strong", null, "Not sure? Drop a file here");
-const sdHint = h("span", { class: "muted small" }, "We will suggest what to do with it.");
-const smartDrop = h("label", { class: "smart-drop", for: "smart-file" }, h("span", { class: "drop-icon", "aria-hidden": "true" }, "\u2191"), h("span", { class: "sd-copy" }, sdTitle, sdHint));
-const suggestions = h("div", { class: "suggest", hidden: true });
-function offer(file) {
-  const tools = suggestTools(file.name);
-  sdTitle.textContent = file.name;
-  sdHint.textContent = tools.length ? "What do you want to do with it?" : "That file type is not supported. SmartFile works with PDF, Word, Excel, JPG and PNG files.";
-  smartDrop.classList.toggle("has-file", tools.length > 0);
-  suggestions.hidden = !tools.length;
-  suggestions.replaceChildren(...tools.map((t) => h("button", { type: "button", class: "chip", onclick: async () => {
-    try { await putHandoff(file); location.href = withFile(t.href); } catch { location.href = t.href; }
-  } }, `${t.icon} ${t.title}`)));
-}
-smartInput.addEventListener("change", () => smartInput.files[0] && offer(smartInput.files[0]));
-["dragenter", "dragover"].forEach((t) => smartDrop.addEventListener(t, (e) => { e.preventDefault(); smartDrop.classList.add("over"); }));
-["dragleave", "drop"].forEach((t) => smartDrop.addEventListener(t, (e) => { e.preventDefault(); smartDrop.classList.remove("over"); }));
-smartDrop.addEventListener("drop", (e) => e.dataTransfer?.files?.[0] && offer(e.dataTransfer.files[0]));
-
+// ----- tools: the same picker as the Tools page -----
 const features = section("features", "",
-  heading("What you can do", "What do you want to do?", "Search, pick a tool, or drop a file and we will suggest one."),
-  h("div", { class: "tool-finder" }, search, smartDrop, smartInput, suggestions),
-  noMatch, grid);
+  heading("What you can do", "What do you want to do?", "Search, pick a group, or drop a file and we will suggest a tool."),
+  toolPicker());
 
 const how = section("how", "alt",
   heading("How it works", "Three steps, no learning curve"),

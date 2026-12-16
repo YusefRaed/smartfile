@@ -24,7 +24,7 @@ $("#app").replaceChildren(
   h("div", { class: "grid-2" },
     h("div", { class: "card" }, h("h3", null, "Operations, last 14 days"), lineBox),
     h("div", { class: "card" }, h("h3", null, "By operation"),
-      pieBox || h("p", { class: "muted" }, "No operations yet. ", h("a", { href: "operations.html" }, "Process your first file"), "."))));
+      pieBox || h("p", { class: "muted" }, "No operations yet. ", h("a", { href: "tools.html" }, "Process your first file"), "."))));
 
 await drawChart(lineBox, "line", stats.per_day.map((d) => d.date.slice(5)), [{ label: "Operations", data: stats.per_day.map((d) => d.count) }]);
 if (pieBox) await drawChart(pieBox, "pie", stats.by_operation.map((o) => opLabel(o.operation)), [{ data: stats.by_operation.map((o) => o.count) }]);

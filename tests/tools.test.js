@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TOOLS, searchTools, suggestTools, withFile } from '../js/tools.js';
+import { TOOLS, GROUPS, groupOf, searchTools, suggestTools, withFile } from '../js/tools.js';
 
 const ids = (list) => list.map((t) => t.id);
 
@@ -9,7 +9,7 @@ test('the home grid has 20 tools, which fills five rows of four', () => {
   assert.equal(new Set(ids(TOOLS)).size, 20);
 });
 test('every tool opens an existing page and a valid tool in it', () => {
-  for (const t of TOOLS) assert.match(t.href, /^(operations|editor|tools)\.html\?(op|tab|tool)=/, t.id);
+  for (const t of TOOLS) assert.match(t.href, /^(operations|editor|tool)\.html\?(op|tab|tool)=/, t.id);
 });
 test('searchTools finds tools by what people type, including partial words', () => {
   assert.ok(ids(searchTools('merge')).includes('merge'));
@@ -36,4 +36,10 @@ test('suggestTools lists what can be done with a file, by extension', () => {
 test('withFile marks a link so the next page picks up the handed-over file', () => {
   assert.equal(withFile('operations.html?op=ocr'), 'operations.html?op=ocr&file=1');
   assert.equal(withFile('editor.html'), 'editor.html?file=1');
+});
+test('every tool sits in exactly one group, so nothing is hard to find', () => {
+  const grouped = GROUPS.flatMap((g) => g.ids);
+  assert.equal(grouped.length, new Set(grouped).size);
+  assert.deepEqual([...grouped].sort(), ids(TOOLS).sort());
+  for (const t of TOOLS) assert.ok(groupOf(t.id), t.id);
 });

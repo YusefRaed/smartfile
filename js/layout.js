@@ -2,6 +2,7 @@ import { h, $ } from "./util.js";
 import { ROLE_LABEL } from "./config.js";
 import { currentUser, logout } from "./auth.js";
 import { ensureSeed } from "./domain.js";
+import { TOOLS, GROUPS } from "./tools.js";
 
 function themeToggle() {
   const dark = () => document.documentElement.getAttribute("data-theme") === "dark";
@@ -23,13 +24,45 @@ function themeToggle() {
   return btn;
 }
 
+const TOOL_PAGES = ["tools.html", "tool.html", "operations.html", "editor.html"]; // pages that get the "All tools" back link
+const TOOLS_ACTIVE = ["tools.html", "tool.html", "operations.html"];
+const byId = (id) => TOOLS.find((t) => t.id === id);
+
+// A nav item with a hover menu (opens after a very short hover, or on click/focus/touch). groups: [{ title, color, tools:[tool] }]
+function navMenu(label, href, active, groups, { wide = false, footer = null } = {}) {
+  const wrap = h("div", { class: `nav-menu ${wide ? "wide" : ""}` });
+  const btn = h("a", { href, class: `nav-menu-btn ${active ? "active" : ""}`, "aria-haspopup": "true", "aria-expanded": "false" }, label, h("span", { class: "caret", "aria-hidden": "true" }, "\u25be"));
+  const item = (t) => h("a", { href: t.href, role: "menuitem", title: t.text }, h("span", { class: "mi", "aria-hidden": "true" }, t.icon), h("span", null, h("b", null, t.title), wide ? null : h("small", null, t.text)));
+  const panel = h("div", { class: "nav-panel", role: "menu" },
+    h("div", { class: "nav-cols" }, groups.map((g) => h("div", { class: "nav-col", style: `--accent:${g.color || "var(--primary)"}` }, g.title ? h("h4", null, g.title) : null, g.tools.map(item)))),
+    footer ? h("a", { class: "nav-all", href: footer.href }, footer.text) : null);
+  let timer;
+  const set = (on, delay) => { clearTimeout(timer); timer = setTimeout(() => {
+    if (on) document.querySelectorAll(".nav-menu.open").forEach((m) => m !== wrap && m.classList.remove("open"));
+    wrap.classList.toggle("open", on); btn.setAttribute("aria-expanded", String(on));
+  }, delay); };
+  wrap.addEventListener("mouseenter", () => set(true, 90));
+  wrap.addEventListener("mouseleave", () => set(false, 180));
+  wrap.addEventListener("focusin", () => set(true, 0));
+  wrap.addEventListener("focusout", (e) => { if (!wrap.contains(e.relatedTarget)) set(false, 0); });
+  wrap.addEventListener("keydown", (e) => { if (e.key === "Escape") { set(false, 0); btn.focus(); } });
+  // touch screens have no hover: the first tap opens the menu, the second follows the link
+  btn.addEventListener("click", (e) => { if (matchMedia("(hover: none)").matches && !wrap.classList.contains("open")) { e.preventDefault(); set(true, 0); } });
+  document.addEventListener("click", (e) => { if (!wrap.contains(e.target)) set(false, 0); });
+  wrap.append(btn, panel);
+  return wrap;
+}
+const toolsFor = (ids) => ids.map(byId).filter(Boolean);
 function renderNav(user) {
   const here = location.pathname.split("/").pop() || "index.html";
-  const link = (href, text) => h("a", { href, class: here === href ? "active" : "" }, text);
+  const link = (href, text, on = here === href) => h("a", { href, class: on ? "active" : "" }, text);
   const nav = $("#nav");
   nav.replaceChildren(h("a", { class: "brand", href: "index.html" }, h("span", { class: "logo", "aria-hidden": "true" }, "S"), "SmartFile"));
   if (user) {
-    nav.append(link("dashboard.html", "Dashboard"), link("operations.html", "Operations"), link("editor.html", "PDF Editor"), link("tools.html", "PDF Tools"), link("history.html", "History"), link("vip.html", "VIP"), link("feedback.html", "Feedback"));
+    nav.append(link("dashboard.html", "Dashboard"), navMenu("Tools", "tools.html", TOOLS_ACTIVE.includes(here), GROUPS.map((g) => ({ title: g.title, color: g.color, tools: toolsFor(g.ids) })), { wide: true, footer: { href: "tools.html", text: `Browse all ${TOOLS.length} tools \u2192` } }),
+      navMenu("Convert", "tools.html#convert", false, [{ color: GROUPS[0].color, tools: toolsFor(GROUPS[0].ids.concat(["ocr"])) }], { footer: { href: "tools.html", text: "All tools \u2192" } }),
+      link("operations.html?op=compress", "Compress"),
+      navMenu("PDF Editor", "editor.html", here === "editor.html", [{ color: GROUPS[2].color, tools: toolsFor(["edit_text", "sign", "markup", "watermark", "organize", "merge"]) }], { footer: { href: "editor.html", text: "Open the PDF Editor \u2192" } }), link("history.html", "History"), link("vip.html", "VIP"), link("feedback.html", "Feedback"));
     if (user.role === "admin") nav.append(link("admin.html", "Admin"));
     nav.append(h("span", { class: "spacer" }), h("span", { class: `badge role-${user.role}` }, ROLE_LABEL[user.role]),
       h("span", { class: "muted small hide-mobile" }, user.email),
@@ -68,5 +101,7 @@ export async function initPage({ access = "public", roles = null } = {}) {
   if (roles && user && !roles.includes(user.role)) await go("dashboard.html");
   renderNav(user);
   renderFooter();
+  const here = location.pathname.split("/").pop();
+  if (TOOL_PAGES.includes(here) && here !== "tools.html" && !document.querySelector(".back-link")) $("#app")?.before(h("a", { class: "back-link", href: "tools.html" }, "\u2190 All tools"));
   return user;
 }
