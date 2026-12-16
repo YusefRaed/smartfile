@@ -800,3 +800,18 @@ html[data-theme="dark"] .pg-grid.select .pg-cell.on { background: #2a3a63; }
 .stepper button { background: #eef3ff; color: var(--primary); border: 1px solid #c9d6f5; box-shadow: none; min-width: 34px; height: 34px; }
 .stepper button:hover { background: #dfe8ff; }
 .pg-wrap .pg-range { margin-left: 0; }
+
+/* Page previews must stand out from the white cards around them: grey backdrop, border and shadow */
+.crop-host { padding: 1rem; border-radius: 14px; background: #dde3ef; overflow: auto; text-align: center; }
+.crop-host > p { margin: 0 0 .6rem; }
+.crop-wrap { overflow: hidden; border: 1px solid #aab6d0; box-shadow: 0 4px 18px rgba(20, 35, 70, .28); background: #fff; }
+.crop-wrap canvas { background: #fff; }
+.crop-sel { border: 2px solid #f97316; background: transparent; box-shadow: 0 0 0 9999px rgba(15, 23, 42, .5); }
+.page-wrap canvas { box-shadow: 0 4px 18px rgba(20, 35, 70, .3); border: 1px solid #aab6d0; background: #fff; }
+.edit-stage { background: #dde3ef; }
+.cmp-imgs figure { padding: .6rem; border-radius: 10px; background: #dde3ef; }
+.cmp-imgs img { border: 1px solid #aab6d0; box-shadow: 0 3px 12px rgba(20, 35, 70, .25); background: #fff; }
+.pg-grid { background: #dde3ef; }
+.pg-img canvas { border: 1px solid #aab6d0; }
+html[data-theme="dark"] .crop-host, html[data-theme="dark"] .cmp-imgs figure, html[data-theme="dark"] .pg-grid { background: #161d2d; }
+html[data-theme="dark"] .crop-wrap, html[data-theme="dark"] .page-wrap canvas, html[data-theme="dark"] .cmp-imgs img { border-color: #4a5b86; }
