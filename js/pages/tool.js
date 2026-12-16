@@ -8,7 +8,8 @@ import { takeHandoff } from "../handoff.js";
 import { recordResult } from "../jobs.js";
 import { validateFile, openPdf, renderPage } from "../processing.js";
 import { splitPdf, pdfToImages, extractImages, cropPdf, addPageNumbers, comparePdfs, compareReport, makeZip } from "../pdfExtra.js";
-import { splitPlan, pickPages, cleanStem, NUMBER_FORMATS, NUMBER_POSITIONS } from "../pdfLogic.js";
+import { cleanStem, NUMBER_FORMATS, NUMBER_POSITIONS } from "../pdfLogic.js";
+import { pageGrid, stepper } from "../pageGrid.js";
 
 const user = await initPage({ access: "user" });
 const { limits } = await me(user);
@@ -16,7 +17,7 @@ const limitBytes = (user.role === "user" ? LIMITS.free : LIMITS.vip).maxMb * 104
 const list = TOOLS.filter((t) => t.href.startsWith("tool.html"));
 const params = new URLSearchParams(location.search);
 let tool = list.some((t) => t.id === params.get("tool")) ? params.get("tool") : "split";
-let fileA = null, fileB = null, pagesA = 0, opts = {}, busy = false;
+let fileA = null, fileB = null, docA = null, pagesA = 0, opts = {}, busy = false;
 
 const tiles = h("div", { class: "op-tiles" });
 const info = h("p", { class: "muted" });
@@ -43,7 +44,7 @@ async function pick(which, f) {
     if (!/\.pdf$/i.test(f.name)) throw new Error("Please choose a PDF file.");
     await validateFile(f, "pdf", limitBytes);
     const doc = await openPdf(f);
-    if (which === "A") { fileA = f; pagesA = doc.numPages; dropA.box.update(f); }
+    if (which === "A") { fileA = f; docA = doc; pagesA = doc.numPages; dropA.box.update(f); }
     else { fileB = f; dropB.box.update(f); }
   } catch (e) {
     errorBox.replaceChildren(alertBox("error", e.message + (/too large/.test(e.message) && user.role === "user" ? ` VIP allows ${LIMITS.vip.maxMb} MB.` : "")));
@@ -75,6 +76,12 @@ async function cropPreview(host, state) {
   show();
 }
 
+const radiosWithGrid = (name, choices, value, o, key, grid) => {
+  const sync = () => { grid.el.hidden = o[key] !== "selected"; };
+  sync();
+  return [radios(name, choices, value, (k) => { o[key] = k; sync(); }), grid.el];
+};
+
 function buildOptions() {
   optionBox.replaceChildren();
   const t = list.find((x) => x.id === tool);
@@ -84,38 +91,35 @@ function buildOptions() {
   if (!fileA) { optionBox.append(h("p", { class: "muted" }, "Choose a PDF to see the options.")); return; }
   const o = (opts = {});
   if (tool === "split") {
-    o.mode = "ranges"; o.text = ""; o.every = 5;
-    const ranges = text("sp-ranges", "1-5, 6-10, 11-20"), every = num(5, 1, 500, "sp-every");
-    ranges.addEventListener("input", () => { o.text = ranges.value; }); every.addEventListener("input", () => { o.every = every.value; });
-    const rows = { ranges: field("Page ranges, separated by commas", ranges, `One file per range. ${pageHint()}`), every: field("Pages in each file", every), each: h("p", { class: "muted small" }, "Every page becomes its own PDF.") };
-    const sync = () => Object.entries(rows).forEach(([k, el]) => { el.hidden = k !== o.mode; });
-    optionBox.append(radios("sp-mode", { ranges: "By page ranges", every: "Every N pages", each: "One file per page" }, o.mode, (k) => { o.mode = k; sync(); }), ...Object.values(rows)); sync();
+    o.grid = pageGrid({ doc: docA, mode: "split" });
+    optionBox.append(h("p", { class: "tool-help" }, h("b", null, "1."), " Click the scissors between two pages to cut there. ", h("b", null, "2."), " Each colour becomes its own PDF. ", h("b", null, "3."), " Press Split."), o.grid.el);
   } else if (tool === "extract_pages") {
-    o.text = "";
-    const r = text("ex-pages", "1-3, 7, 10-", ""); r.addEventListener("input", () => { o.text = r.value; });
-    optionBox.append(field("Pages to keep", r, `They go into one new PDF, in the order you type them. ${pageHint()}`));
+    o.grid = pageGrid({ doc: docA, mode: "select", initial: "none" });
+    optionBox.append(h("p", { class: "tool-help" }, "Click the pages you want to keep. They are saved together in one new PDF. Tip: hold Shift to select a whole stretch."), o.grid.el);
   } else if (tool === "pdf_to_jpg" || tool === "pdf_to_png") {
-    const jpg = tool === "pdf_to_jpg"; o.text = ""; o.dpi = 150; o.quality = 0.9;
-    const r = text("im-pages", "All pages (or e.g. 1-3, 8)"), dpi = select("im-dpi", { 72: "72 dpi (small, for screens)", 110: "110 dpi", 150: "150 dpi (good)", 200: "200 dpi", 300: "300 dpi (print)" }, "150", () => { o.dpi = Number(dpi.value); });
-    r.addEventListener("input", () => { o.text = r.value; });
-    optionBox.append(field("Pages", r, `Leave empty for all pages. ${pageHint()}`), field("Resolution", dpi));
+    const jpg = tool === "pdf_to_jpg"; o.dpi = 150; o.quality = 0.9;
+    o.grid = pageGrid({ doc: docA, mode: "select", initial: "all" });
+    const dpi = select("im-dpi", { 72: "Small (72 dpi, for screens)", 110: "Medium (110 dpi)", 150: "Good (150 dpi)", 200: "High (200 dpi)", 300: "Print (300 dpi)" }, "150", () => { o.dpi = Number(dpi.value); });
+    optionBox.append(h("p", { class: "tool-help" }, "Click the pages you want as pictures (all are selected to start)."), o.grid.el, field("Picture quality", dpi));
     if (jpg) { const q = select("im-q", { 0.6: "Smaller file (60%)", 0.8: "Balanced (80%)", 0.9: "High (90%)", 1: "Best (100%)" }, "0.9", () => { o.quality = Number(q.value); }); optionBox.append(field("JPG quality", q)); }
   } else if (tool === "extract_images") {
     optionBox.append(h("p", { class: "muted" }, "Every picture inside the PDF is saved into a ZIP. JPEG pictures are copied exactly as they are (no quality loss). Other pictures are saved as PNG."));
   } else if (tool === "crop") {
-    o.page = 1; o.frac = null; o.apply = "all"; o.text = "";
-    const host = h("div", { class: "crop-host" }), pg = num(1, 1, pagesA, "cr-page"), rng = text("cr-range", "e.g. 1-3, 5"); rng.hidden = true;
-    pg.addEventListener("change", () => { o.page = Number(pg.value) || 1; o.frac = null; cropPreview(host, o); });
-    rng.addEventListener("input", () => { o.text = rng.value; });
-    optionBox.append(field("Preview page", pg), host, radios("cr-apply", { all: "All pages", one: "Only the preview page", range: "A page range" }, "all", (k) => { o.apply = k; rng.hidden = k !== "range"; }), rng);
+    o.page = 1; o.frac = null; o.apply = "all";
+    o.grid = pageGrid({ doc: docA, mode: "select", initial: "none" });
+    const host = h("div", { class: "crop-host" }), pg = stepper({ value: 1, min: 1, max: pagesA, label: "Preview page", onChange: (v) => { o.page = v; o.frac = null; cropPreview(host, o); } });
+    optionBox.append(h("p", { class: "tool-help" }, h("b", null, "1."), " Drag a box on the page to keep that area. ", h("b", null, "2."), " Choose which pages to crop. ", h("b", null, "3."), " Press Crop."), h("div", { class: "tool-field" }, h("label", null, "Showing page ", pg)), host,
+      ...radiosWithGrid("cr-apply", { all: "Crop all pages", one: "Only this page", selected: "Pick pages..." }, "all", o, "apply", o.grid));
     cropPreview(host, o);
   } else if (tool === "numbers") {
-    Object.assign(o, { fmt: "n", pos: "bottom-center", start: 1, size: 11, skipFirst: false, text: "" });
+    Object.assign(o, { fmt: "n", pos: "bottom-center", start: 1, size: 11, skipFirst: false, scope: "all" });
+    o.grid = pageGrid({ doc: docA, mode: "select", initial: "all" });
     const fmt = select("pn-fmt", NUMBER_FORMATS, "n", () => { o.fmt = fmt.value; }), pos = select("pn-pos", Object.fromEntries(NUMBER_POSITIONS.map((p) => [p, p.replace("-", " ")])), "bottom-center", () => { o.pos = pos.value; });
-    const start = num(1, 0, 9999, "pn-start"), size = num(11, 6, 48, "pn-size"), skip = h("input", { type: "checkbox", id: "pn-skip" }), r = text("pn-range", "All pages (or e.g. 2-10)");
-    start.addEventListener("input", () => { o.start = Number(start.value); }); size.addEventListener("input", () => { o.size = Number(size.value); });
-    skip.addEventListener("change", () => { o.skipFirst = skip.checked; }); r.addEventListener("input", () => { o.text = r.value; });
-    optionBox.append(field("Position", pos), field("Format", fmt), field("Start number (number of page 1)", start), field("Font size", size), field("Pages to number", r, pageHint()), h("label", { class: "tool-radio" }, skip, "Skip the first page (cover)"));
+    const start = stepper({ value: 1, min: 0, max: 9999, label: "Start number", onChange: (v) => { o.start = v; } }), size = stepper({ value: 11, min: 6, max: 48, label: "Font size", onChange: (v) => { o.size = v; } });
+    const skip = h("input", { type: "checkbox", id: "pn-skip" }); skip.addEventListener("change", () => { o.skipFirst = skip.checked; });
+    optionBox.append(field("Where on the page", pos), field("How it looks", fmt), h("div", { class: "tool-field" }, h("label", null, "Number of the first page ", start)), h("div", { class: "tool-field" }, h("label", null, "Text size ", size)),
+      h("label", { class: "tool-radio" }, skip, "Don't number the first page (cover)"),
+      ...radiosWithGrid("pn-scope", { all: "Number all pages", selected: "Only the pages I pick..." }, "all", o, "scope", o.grid));
   } else if (tool === "compare") {
     optionBox.append(h("p", { class: "muted" }, fileB ? "Ready. The original is A (left), the new version is B (right)." : "Add the second PDF (version B) in the box above."));
   }
@@ -132,16 +136,19 @@ async function run() {
   const stem = cleanStem(fileA.name);
   try {
     let files = [], op, note = "", options = {}, single = null, extra = null;
-    if (tool === "split" || tool === "extract_pages") {
-      const plan = splitPlan(tool === "split" ? opts.mode : "extract", pagesA, { text: opts.text, every: opts.every });
-      if (plan.error) bad(plan.error);
+    const chosen = () => { const p = opts.grid.selected(); if (!p.length) bad("Click at least one page first."); return p; };
+    if (tool === "split") {
+      const plan = { files: opts.grid.plan() };
+      if (plan.files.length < 2) bad("Click the scissors between two pages to choose where to cut.");
       files = await splitPdf(fileA, plan, stem, progress); op = "split_pdf";
-      options = { mode: tool === "split" ? opts.mode : "extract", files: files.length };
-      note = `Created ${files.length} PDF${files.length === 1 ? "" : "s"}.`;
+      options = { mode: "cuts", files: files.length }; note = `Created ${files.length} PDFs.`;
+    } else if (tool === "extract_pages") {
+      const pages = chosen();
+      files = await splitPdf(fileA, { files: [{ label: "selected-pages", pages }] }, stem, progress); op = "split_pdf";
+      options = { mode: "extract", pages: pages.length }; note = `Kept ${pages.length} page${pages.length === 1 ? "" : "s"}.`;
     } else if (tool === "pdf_to_jpg" || tool === "pdf_to_png") {
-      const sel = pickPages(opts.text, pagesA); if (sel.error) bad(sel.error);
-      const fmt = tool === "pdf_to_jpg" ? "jpg" : "png";
-      files = await pdfToImages(fileA, sel.pages, { fmt, dpi: opts.dpi, quality: opts.quality }, stem, progress); op = "pdf_to_image";
+      const pages = chosen(), fmt = tool === "pdf_to_jpg" ? "jpg" : "png";
+      files = await pdfToImages(fileA, pages, { fmt, dpi: opts.dpi, quality: opts.quality }, stem, progress); op = "pdf_to_image";
       options = { format: fmt, dpi: opts.dpi, pages: files.length }; note = `Created ${files.length} ${fmt.toUpperCase()} picture${files.length === 1 ? "" : "s"}.`;
     } else if (tool === "extract_images") {
       const r = await extractImages(fileA, stem, progress); op = "extract_images";
@@ -150,15 +157,13 @@ async function run() {
       note = `Extracted ${files.length} picture${files.length === 1 ? "" : "s"}.` + (r.skipped ? ` ${r.skipped} could not be extracted (unsupported format).` : "");
     } else if (tool === "crop") {
       if (!opts.frac || opts.frac.w < 0.01 || opts.frac.h < 0.01) bad("Drag a box on the page first.");
-      const sel = opts.apply === "all" ? pickPages("", pagesA) : opts.apply === "one" ? { pages: [opts.page - 1] } : pickPages(opts.text, pagesA);
-      if (sel.error) bad(sel.error); if (!opts.text && opts.apply === "range") bad("Type the pages to crop.");
-      single = { blob: await cropPdf(fileA, sel.pages, opts.frac, progress), name: `${stem}-cropped.pdf` }; op = "crop_pdf"; options = { pages: sel.pages.length };
-      note = `Cropped ${sel.pages.length} page${sel.pages.length === 1 ? "" : "s"}.`;
+      const pages = opts.apply === "all" ? Array.from({ length: pagesA }, (_, i) => i) : opts.apply === "one" ? [opts.page - 1] : chosen();
+      single = { blob: await cropPdf(fileA, pages, opts.frac, progress), name: `${stem}-cropped.pdf` }; op = "crop_pdf"; options = { pages: pages.length };
+      note = `Cropped ${pages.length} page${pages.length === 1 ? "" : "s"}.`;
     } else if (tool === "numbers") {
-      let from = 1, to = pagesA;
-      if (opts.text.trim()) { const r = pickPages(opts.text, pagesA); if (r.error) bad(r.error); from = r.pages[0] + 1; to = r.pages[r.pages.length - 1] + 1; }
-      if (!(opts.size >= 6) || !Number.isFinite(opts.start)) bad("Check the start number and font size.");
-      const r = await addPageNumbers(fileA, { ...opts, from, to }, progress);
+      const only = opts.scope === "selected" ? chosen() : null;
+      if (!(opts.size >= 6) || !Number.isFinite(opts.start)) bad("Check the start number and text size.");
+      const r = await addPageNumbers(fileA, { ...opts, only }, progress);
       single = { blob: r.blob, name: `${stem}-numbered.pdf` }; op = "page_numbers"; options = { format: opts.fmt, position: opts.pos }; note = `Numbered ${r.count} page${r.count === 1 ? "" : "s"}.`;
     } else if (tool === "compare") {
       const r = await comparePdfs(fileA, fileB, progress);
@@ -195,7 +200,7 @@ function renderCompare({ rows, pagesA: a, pagesB: b }) {
       r.text.same ? null : textView(r.text))));
 }
 
-const runBtn = h("button", { type: "button", onclick: run }, "Run");
+const runBtn = h("button", { type: "button", class: "run-btn", onclick: run }, "Go");
 function selectTool(id) {
   tool = id; opts = {}; resultBox.replaceChildren(); errorBox.replaceChildren();
   history.replaceState(null, "", `?tool=${id}`);

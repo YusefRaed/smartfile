@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseRanges, splitPlan, pickPages, partFileName, cleanStem, formatPageNumber, numberingPlan, viewToPage, placeNumber, cropRect, diffText, pixelDiff, unpredict, samplesToRgba } from "../js/pdfLogic.js";
+import { rangesFromCuts, planFromRanges, parseRanges, splitPlan, pickPages, partFileName, cleanStem, formatPageNumber, numberingPlan, viewToPage, placeNumber, cropRect, diffText, pixelDiff, unpredict, samplesToRgba } from "../js/pdfLogic.js";
 
 test("parseRanges reads pages, ranges, open ends and 'all'", () => {
   assert.deepEqual(parseRanges("1-5, 6-10, 11-20", 20).ranges, [{ from: 1, to: 5 }, { from: 6, to: 10 }, { from: 11, to: 20 }]);
@@ -99,4 +99,14 @@ test("samplesToRgba handles gray, RGB, indexed, 1-bit and alpha", () => {
   assert.deepEqual([...samplesToRgba({ width: 2, height: 1, bpc: 1, components: 1 }, Uint8Array.from([0b10000000]))], [255, 255, 255, 255, 0, 0, 0, 255]);
   assert.deepEqual([...samplesToRgba({ width: 1, height: 1, bpc: 8, components: 1, palette: Uint8Array.from([0, 0, 0, 200, 100, 50]) }, Uint8Array.from([1]))], [200, 100, 50, 255]);
   assert.equal(samplesToRgba({ width: 2, height: 2, bpc: 8, components: 3 }, new Uint8Array(3)), null);
+});
+test("rangesFromCuts turns clicked cut marks into file ranges", () => {
+  assert.deepEqual(rangesFromCuts([], 6), [{ from: 1, to: 6 }]);
+  assert.deepEqual(rangesFromCuts([1, 3], 6), [{ from: 1, to: 2 }, { from: 3, to: 4 }, { from: 5, to: 6 }]);
+  assert.deepEqual(rangesFromCuts([4, 4, 9, -1], 6), [{ from: 1, to: 5 }, { from: 6, to: 6 }]);
+  const p = planFromRanges(rangesFromCuts([2], 5));
+  assert.deepEqual(p.map((f) => f.label), ["pages 1-3", "pages 4-5"]); assert.deepEqual(p[1].pages, [3, 4]);
+});
+test("numberingPlan can number only the clicked pages", () => {
+  assert.deepEqual(numberingPlan(5, { only: [1, 3] }).map((x) => [x.index, x.number]), [[1, 2], [3, 4]]);
 });

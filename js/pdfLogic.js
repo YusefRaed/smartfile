@@ -47,6 +47,16 @@ export function splitPlan(mode, total, { text = "", every = 1 } = {}) {
   return { files: ranges.map((r) => ({ label: rangeLabel(r.from, r.to), pages: pageList(r), from: r.from, to: r.to })), error: null };
 }
 
+// Cuts are "split after page i+1" marks (0-based i). Returns the 1-based ranges they make.
+export function rangesFromCuts(cuts, total) {
+  const c = [...new Set(cuts)].filter((i) => i >= 0 && i < total - 1).sort((a, b) => a - b), out = [];
+  let from = 1;
+  for (const i of c) { out.push({ from, to: i + 1 }); from = i + 2; }
+  out.push({ from, to: total });
+  return out;
+}
+export const planFromRanges = (ranges) => ranges.map((r) => ({ label: rangeLabel(r.from, r.to), pages: pageList(r), from: r.from, to: r.to }));
+
 // Pages (0-based) for tools that take one range: "" means every page.
 export function pickPages(text, total) {
   if (!String(text || "").trim()) return { pages: Array.from({ length: total }, (_, i) => i), error: null };
@@ -72,10 +82,11 @@ export function formatPageNumber(fmt, n, total) {
 }
 
 // Which pages get a number. A page keeps its real position (page 2 shows 2 even when the cover is skipped); `start` is the number of page 1.
-export function numberingPlan(total, { start = 1, skipFirst = false, from = 1, to = total } = {}) {
-  const out = [];
+export function numberingPlan(total, { start = 1, skipFirst = false, from = 1, to = total, only = null } = {}) {
+  const out = [], pick = only ? new Set(only) : null;
   for (let i = 0; i < total; i++) {
     const pageNo = i + 1;
+    if (pick && !pick.has(i)) continue;
     if (skipFirst && i === 0) continue;
     if (pageNo < from || pageNo > to) continue;
     out.push({ index: i, number: start + i });

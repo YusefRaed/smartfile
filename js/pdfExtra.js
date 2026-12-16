@@ -146,9 +146,9 @@ export async function cropPdf(file, pages, frac, progress = noop) {
 }
 
 // ----- page numbers -----
-export async function addPageNumbers(file, { fmt, pos, start, size, skipFirst, from, to }, progress = noop) {
+export async function addPageNumbers(file, { fmt, pos, start, size, skipFirst, from, to, only }, progress = noop) {
   const L = await pdfLib(), doc = await loadSource(file), font = await doc.embedFont(L.StandardFonts.Helvetica);
-  const total = doc.getPageCount(), plan = numberingPlan(total, { start, skipFirst, from, to });
+  const total = doc.getPageCount(), plan = numberingPlan(total, { start, skipFirst, from, to, only });
   if (!plan.length) throw new Error("No page would get a number. Check the page range.");
   for (const [k, item] of plan.entries()) {
     const page = doc.getPage(item.index), b = page.getMediaBox();
