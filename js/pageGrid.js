@@ -50,8 +50,9 @@ export function pageGrid({ doc, mode = "select", initial = "all" }) {
     const part = (i) => ranges.findIndex((r) => i + 1 >= r.from && i + 1 <= r.to);
     cells.forEach((c, i) => c.style.setProperty("--part", COLORS[part(i) % COLORS.length]));
     cutBtns.forEach((b, i) => { const on = cuts.has(i); b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); b.title = on ? "Click to join these pages again" : "Click to split here"; });
-    summary.replaceChildren(...ranges.map((r, k) => h("span", { class: "pg-part", style: `--part:${COLORS[k % COLORS.length]}` }, `File ${k + 1}: ${label(r.from, r.to)}`)),
-      ranges.length === 1 ? h("span", { class: "muted small" }, " Click between two pages to choose where to cut.") : null);
+    const chips = ranges.map((r, k) => h("span", { class: "pg-part", style: `--part:${COLORS[k % COLORS.length]}` }, `File ${k + 1}: ${label(r.from, r.to)}`));
+    if (ranges.length === 1) chips.push(h("span", { class: "muted small" }, "Click a scissors between two pages to cut there."));
+    summary.replaceChildren(...chips);
   };
 
   for (let i = 0; i < n; i++) {
@@ -92,7 +93,7 @@ export function pageGrid({ doc, mode = "select", initial = "all" }) {
       btn("Each page on its own", () => { for (let i = 0; i < n - 1; i++) cuts.add(i); }), btn("Clear cuts", () => cuts.clear()));
   }
   refresh();
-  const el = h("div", { class: "page-grid" }, bar, summary, grid);
+  const el = h("div", { class: "pg-wrap" }, bar, summary, grid);
   return {
     el,
     selected: () => [...selected].sort((a, b) => a - b),
