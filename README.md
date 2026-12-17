@@ -65,3 +65,13 @@ docs/          ERD, API contract, wireframes, technical report
 - [docs/API.md](docs/API.md) API contract
 - [docs/WIREFRAMES.md](docs/WIREFRAMES.md) page layouts
 - [docs/TECHNICAL_REPORT.md](docs/TECHNICAL_REPORT.md) architecture, security, testing, rubric mapping
+
+
+## History rules
+
+| Plan | Files kept | How long |
+|---|---|---|
+| Free | last 2 files | deleted automatically after 48 hours |
+| VIP / Admin | last 50 files | until replaced by newer ones |
+
+The rules live in `server/limits.js` (server) and `js/config.js` (browser); `tests/history.test.js` checks that they agree. The server removes expired files of free users at start-up and every 10 minutes, and also refuses to download them after 48 hours. Failed attempts are only listed for 48 hours.

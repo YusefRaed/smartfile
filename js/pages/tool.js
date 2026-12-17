@@ -2,6 +2,7 @@ import { h, $, fmtBytes, saveBlob } from "../util.js";
 import { LIMITS } from "../config.js";
 import { initPage } from "../layout.js";
 import { limitsFor } from "../domain.js";
+import { historySummary } from "../historyRules.js";
 import { alertBox, select } from "../ui.js";
 import { TOOLS } from "../tools.js";
 import { takeHandoff } from "../handoff.js";
@@ -180,7 +181,7 @@ async function run() {
     if (tool !== "compare") saveBlob(blob, name);
     const kind = tool === "compare" ? "success" : "success";
     resultBox.replaceChildren(alertBox(kind, note), tool === "compare" ? h("button", { type: "button", onclick: () => saveBlob(blob, name) }, "Download report (PDF)") : h("button", { type: "button", class: "sec", onclick: () => saveBlob(blob, name) }, `Download again (${fmtBytes(blob.size)})`), extra);
-    try { await recordResult(user, fileA, op, blob, { download_name: name, output_format: ext, options }); resultBox.append(h("p", { class: "muted small" }, "Saved to History.")); }
+    try { await recordResult(user, fileA, op, blob, { download_name: name, output_format: ext, options }); resultBox.append(h("p", { class: "muted small history-note" }, historySummary(limits))); }
     catch (e) { resultBox.append(alertBox("info", e.message)); }
   } catch (e) {
     errorBox.replaceChildren(alertBox("error", e.message || "Something went wrong."));

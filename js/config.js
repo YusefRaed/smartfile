@@ -1,7 +1,7 @@
 export const LIMITS = {
   // batch = how many files can be processed in one go on the Operations page.
-  free: { maxMb: 10, history: 5, ocrPages: 10, batch: 5 },
-  vip: { maxMb: 25, history: null, ocrPages: 50, batch: 20 },
+  free: { maxMb: 10, history: 2, historyHours: 48, ocrPages: 10, batch: 5 },
+  vip: { maxMb: 25, history: 50, historyHours: null, ocrPages: 50, batch: 20 },
 };
 export const OPS = {
   compress: { label: "Compress", inputs: ["pdf", "docx", "xlsx"] },

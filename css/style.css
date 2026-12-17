@@ -841,3 +841,10 @@ html[data-theme="dark"] .crop-wrap, html[data-theme="dark"] .page-wrap canvas, h
 }
 /* keep the top bar on one line on laptop-sized windows */
 @media (min-width: 1091px) and (max-width: 1240px) { .nav .hide-mobile { display: none; } .nav > a, .nav .nav-menu-btn { padding-left: 8px; padding-right: 8px; } }
+
+/* History banner */
+.history-banner { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin: .6rem 0 1rem; padding: 1rem 1.2rem; border: 1px solid #f3d38b; background: linear-gradient(135deg, #fffaf0, #fff5dc); }
+.history-banner p { margin: .2rem 0 0; }
+.expiry { color: #b45309; }
+html[data-theme="dark"] .history-banner { background: #3a2f17; border-color: #7a5a1e; }
+html[data-theme="dark"] .expiry { color: #f6b75b; }

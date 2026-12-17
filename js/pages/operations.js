@@ -6,6 +6,7 @@ import { createJob, downloadJob, MAX_IMAGES } from "../jobs.js";
 import { alertBox, select } from "../ui.js";
 import { suggestTools } from "../tools.js";
 import { limitsFor } from "../domain.js";
+import { historySummary } from "../historyRules.js";
 import { putHandoff, takeHandoff } from "../handoff.js";
 import { startEstimate } from "../estimate.js";
 import { parseTarget } from "../targetSize.js";
@@ -289,6 +290,7 @@ function showResult({ job, message }, ctx = {}) {
         h("p", { class: "result-sizes" }, `${job.file_name}: ${fmtBytes(job.input_size)}`, job.output_size !== null ? ` \u2192 ${fmtBytes(job.output_size)}` : ""))),
     ok ? [
       alertBox("success", message),
+      h("p", { class: "muted small history-note" }, historySummary(limits)),
       h("div", { class: "result-actions" },
         h("button", { type: "button", onclick: () => fetchResult().then(({ blob, name }) => saveBlob(blob, name)).catch((e) => errorBox.replaceChildren(alertBox("error", e.message))) }, "Download"),
         h("a", { href: "history.html" }, "View history")),

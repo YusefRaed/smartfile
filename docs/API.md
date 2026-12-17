@@ -11,7 +11,7 @@ Rate limits: 300 requests/min per IP for `/api`, 30 per 15 min for `/api/auth`.
 | POST `/auth/login` | none | `{email, password}` | 200 `{user, tokens}`; 401 wrong credentials; 403 disabled |
 | POST `/auth/refresh` | none | `{refresh}` | 200 `{tokens}` (old refresh session revoked) |
 | POST `/auth/logout` | user | `{refresh}` | 200 `{ok:true}` |
-| GET `/auth/me` | user | - | 200 `{user, limits:{max_mb, history_limit, ocr_pages}, subscription}` |
+| GET `/auth/me` | user | - | 200 `{user, limits:{max_mb, history_limit, history_hours, ocr_pages}, subscription}` |
 | GET `/auth/admin-count` | none | - | 200 `{count, max, setup_enabled}` |
 | POST `/auth/setup-admin` | setup key | `{setup_key, email, password}` | 201 `{user}`; 403 bad key or locked; 503 no SETUP_KEY |
 

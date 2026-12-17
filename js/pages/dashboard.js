@@ -18,7 +18,7 @@ $("#app").replaceChildren(
   h("h2", null, "Dashboard"),
   h("div", { class: "grid" },
     statCard("Plan", user.role === "admin" ? "Admin" : user.role === "vip" ? "VIP" : "Free", planHint),
-    statCard("Max file size", `${limits.max_mb} MB`, limits.history_limit ? `History: last ${limits.history_limit}` : "Unlimited history"),
+    statCard("Max file size", `${limits.max_mb} MB`, limits.history_hours ? `History: last ${limits.history_limit} files, ${limits.history_hours} h` : `History: last ${limits.history_limit} files`),
     statCard("Operations", stats.totals.jobs, `${stats.totals.completed} completed, ${stats.totals.failed} failed`),
     statCard("Space saved", fmtBytes(stats.totals.bytes_saved), `${fmtBytes(stats.totals.bytes_processed)} processed`)),
   h("div", { class: "grid-2" },
