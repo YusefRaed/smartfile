@@ -1,11 +1,11 @@
 // The list of everything SmartFile can do. Shared by the home page (tiles, search, smart drop) and the Operations page.
 export const TOOLS = [
-  { id: "compress", icon: "\u21e9", title: "Compress a file", text: "Make PDF, Word or Excel files smaller.", href: "operations.html?op=compress", words: "compress shrink smaller reduce size email optimize", types: ["pdf", "docx", "xlsx"] },
+  { id: "compress", icon: "\u21e9", title: "Compress a file", text: "Make PDF, Word or Excel files smaller.", href: "compress.html", words: "compress shrink smaller reduce size email optimize", types: ["pdf", "docx", "xlsx"] },
   { id: "word_to_pdf", icon: "W", title: "Word to PDF", text: "Turn .docx documents into clean, shareable PDFs.", href: "operations.html?op=word_to_pdf", words: "word docx convert pdf", types: ["docx"] },
   { id: "excel_to_pdf", icon: "\u25a6", title: "Excel to PDF", text: "Convert every sheet of a workbook into PDF pages.", href: "operations.html?op=excel_to_pdf", words: "excel xlsx spreadsheet sheet convert pdf", types: ["xlsx"] },
   { id: "jpg_to_pdf", icon: "\u25a7", title: "Pictures to PDF", text: "Turn JPG or PNG photos and scans into one neat PDF.", href: "operations.html?op=jpg_to_pdf", words: "jpg jpeg png image photo picture scan convert pdf", types: ["jpg", "jpeg", "png"] },
   { id: "pdf_to_word", icon: "\u2197", title: "PDF to Word", text: "Get editable Word text from a PDF.", href: "operations.html?op=pdf_to_word", words: "pdf word docx convert editable", types: ["pdf"] },
-  { id: "ocr", icon: "Aa", title: "Scan to text (OCR)", text: "Make scanned PDFs searchable in English, Arabic or German.", href: "operations.html?op=ocr", words: "ocr scan scanned text searchable recognise recognize arabic german", types: ["pdf"] },
+  { id: "ocr", icon: "Aa", title: "Scan to text (OCR)", text: "Make scanned PDFs searchable in English, Arabic or German.", href: "ocr.html", words: "ocr scan scanned text searchable recognise recognize arabic german", types: ["pdf"] },
   { id: "edit_text", icon: "\u270e", title: "Edit PDF text", text: "Change, add or erase text right on the page.", href: "editor.html?tab=edit&tool=text", words: "edit change text type write erase fix correct", types: ["pdf"] },
   { id: "organize", icon: "\u2637", title: "Organize pages", text: "Reorder, rotate, duplicate or delete pages.", href: "editor.html?tab=organize", words: "organize organise reorder rotate duplicate delete pages move", types: ["pdf"] },
   { id: "merge", icon: "\u29c9", title: "Merge PDFs", text: "Combine several PDFs into one file.", href: "editor.html?tab=organize&hint=merge", words: "merge combine join together add pdf", types: ["pdf"] },

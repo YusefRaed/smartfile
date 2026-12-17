@@ -815,3 +815,29 @@ html[data-theme="dark"] .pg-grid.select .pg-cell.on { background: #2a3a63; }
 .pg-img canvas { border: 1px solid #aab6d0; }
 html[data-theme="dark"] .crop-host, html[data-theme="dark"] .cmp-imgs figure, html[data-theme="dark"] .pg-grid { background: #161d2d; }
 html[data-theme="dark"] .crop-wrap, html[data-theme="dark"] .page-wrap canvas, html[data-theme="dark"] .cmp-imgs img { border-color: #4a5b86; }
+
+/* ===== phone navigation: a Menu button instead of a sideways-scrolling strip ===== */
+.nav-burger { display: none; }
+@media (max-width: 1090px) {
+  .nav { flex-wrap: wrap; overflow: visible; }
+  .nav > * { flex: none; }
+  .nav .brand { flex: 1 1 auto; width: auto; margin: 0; order: 0; }
+  .nav .theme-toggle { order: 2; }
+  .nav-burger { display: inline-flex; align-items: center; justify-content: center; order: 3; width: 42px; height: 40px; padding: 0; font-size: 1.15rem; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-soft); color: var(--ink); box-shadow: none; }
+  .nav > :not(.brand):not(.nav-burger):not(.theme-toggle) { display: none; }
+  .nav.menu-open > a:not(.brand), .nav.menu-open > .nav-menu, .nav.menu-open > button.link { display: flex !important; order: 5; width: 100%; padding: 11px 12px; font-size: 1rem; }
+  .nav.menu-open > .nav-menu { padding: 0; }
+  .nav.menu-open > .nav-menu .nav-menu-btn { width: 100%; padding: 11px 12px; }
+  .nav.menu-open .caret, .nav.menu-open .nav-panel { display: none; }
+  .nav.menu-open > .badge, .nav.menu-open > .spacer, .nav.menu-open > .hide-mobile { display: none !important; }
+}
+/* four operation tiles sit in one row on wide screens */
+@media (min-width: 761px) { .op-tiles.n4 { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.nav-burger, .nav-burger:hover:not(:disabled), .nav-burger:active:not(:disabled) { color: var(--ink); background: var(--surface-soft); transform: none; filter: none; box-shadow: none; }
+@media (max-width: 1090px) {
+  .nav.menu-open > .nav-menu .nav-menu-btn { font-size: 1rem; justify-content: flex-start; color: #53627a; background: transparent; border: 0; box-shadow: none; transform: none; filter: none; }
+  .nav.menu-open > button.link { justify-content: flex-start; }
+  html[data-theme="dark"] .nav.menu-open > .nav-menu .nav-menu-btn { color: #aab7d0; }
+}
+/* keep the top bar on one line on laptop-sized windows */
+@media (min-width: 1091px) and (max-width: 1240px) { .nav .hide-mobile { display: none; } .nav > a, .nav .nav-menu-btn { padding-left: 8px; padding-right: 8px; } }

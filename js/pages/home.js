@@ -81,7 +81,7 @@ const plans = section("plans", "alt",
   heading("Plans", "Free to start, VIP when you need more"),
   h("div", { class: "plan-grid" },
     plan("Free", "$0", [`Files up to ${LIMITS.free.maxMb} MB`, `History of your last ${LIMITS.free.history} operations`, `OCR up to ${LIMITS.free.ocrPages} pages`, "All tools included"],
-      h("a", { class: "btn ghost", href: user ? "operations.html" : "register.html" }, user ? "Use SmartFile" : "Get started")),
+      h("a", { class: "btn ghost", href: user ? "tools.html" : "register.html" }, user ? "Use SmartFile" : "Get started")),
     plan("VIP", "from $4.99", [`Files up to ${LIMITS.vip.maxMb} MB`, "Unlimited history", `OCR up to ${LIMITS.vip.ocrPages} pages`, "Priority for future features"],
       h("a", { class: "btn", href: user ? "vip.html" : "register.html" }, user ? "See VIP plans" : "Start free, upgrade later"), true)));
 

@@ -1,7 +1,7 @@
 import { h, $, fmtBytes, saveBlob } from "../util.js";
 import { LIMITS } from "../config.js";
 import { initPage } from "../layout.js";
-import { me } from "../auth.js";
+import { limitsFor } from "../domain.js";
 import { alertBox, select } from "../ui.js";
 import { TOOLS } from "../tools.js";
 import { takeHandoff } from "../handoff.js";
@@ -12,7 +12,7 @@ import { cleanStem, NUMBER_FORMATS, NUMBER_POSITIONS } from "../pdfLogic.js";
 import { pageGrid, stepper } from "../pageGrid.js";
 
 const user = await initPage({ access: "user" });
-const { limits } = await me(user);
+const limits = limitsFor(user.role);
 const limitBytes = (user.role === "user" ? LIMITS.free : LIMITS.vip).maxMb * 1048576;
 const list = TOOLS.filter((t) => t.href.startsWith("tool.html"));
 const params = new URLSearchParams(location.search);

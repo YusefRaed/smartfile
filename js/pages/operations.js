@@ -2,33 +2,44 @@ import { h, $, fmtBytes, saveBlob, loadScript } from "../util.js";
 import { movePage } from "../pageOps.js";
 import { LIMITS, OCR_LANGS, OPS } from "../config.js";
 import { initPage } from "../layout.js";
-import { me } from "../auth.js";
 import { createJob, downloadJob, MAX_IMAGES } from "../jobs.js";
 import { alertBox, select } from "../ui.js";
-import { TOOLS } from "../tools.js";
+import { suggestTools } from "../tools.js";
+import { limitsFor } from "../domain.js";
 import { putHandoff, takeHandoff } from "../handoff.js";
 import { startEstimate } from "../estimate.js";
 import { parseTarget } from "../targetSize.js";
 import { uniqueName, summarizeBatch, limitFiles } from "../batch.js";
 
 const user = await initPage({ access: "user" });
-const { limits } = await me(user);
+const limits = limitsFor(user.role);
 const batchMax = (user.role === "user" ? LIMITS.free : LIMITS.vip).batch;
 const exts = (op) => OPS[op].inputs.map((x) => "." + x);
-const visibleOps = Object.entries(OPS).filter(([, v]) => !v.hidden);
-const DESCRIPTIONS = { compress: "Shrink PDF, Word or Excel files", word_to_pdf: "Turn .docx into a PDF", excel_to_pdf: "Turn .xlsx sheets into a PDF", jpg_to_pdf: "Turn one or many .jpg pictures into one PDF", pdf_to_word: "Get editable Word text from a PDF", ocr: "Make scanned PDFs searchable" };
+// One engine, three pages: Convert (operations.html), Compress (compress.html) and OCR (ocr.html). The page says which operations it offers.
+const PAGE_OPS = (document.querySelector('meta[name="sf-ops"]')?.content || "word_to_pdf,excel_to_pdf,jpg_to_pdf,pdf_to_word").split(",");
+const visibleOps = Object.entries(OPS).filter(([k, v]) => !v.hidden && PAGE_OPS.includes(k));
+const single = visibleOps.length === 1;
+const PAGE_TEXT = { compress: ["Compress a file", "Make a PDF, Word or Excel file smaller. Pick a level or an exact size."], ocr: ["Scan to text (OCR)", "Make a scanned PDF searchable and copyable."] };
+const DESCRIPTIONS = { compress: "Shrink PDF, Word or Excel files", word_to_pdf: "Turn .docx into a PDF", excel_to_pdf: "Turn .xlsx sheets into a PDF", jpg_to_pdf: "Turn JPG or PNG pictures into one PDF", pdf_to_word: "Get editable Word text from a PDF", ocr: "Make scanned PDFs searchable" };
 
 const TITLES = { compress: "Compress a file", word_to_pdf: "Word to PDF", excel_to_pdf: "Excel to PDF", jpg_to_pdf: "Pictures to PDF", pdf_to_word: "PDF to Word", ocr: "Scan to text (OCR)" };
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } } };
 const params = new URLSearchParams(location.search);
 const validOp = (k) => visibleOps.some(([key]) => key === k);
-const opSelect = select("op", Object.fromEntries(visibleOps.map(([k, v]) => [k, v.label])), "compress", sync);
+const opSelect = select("op", Object.fromEntries(visibleOps.map(([k, v]) => [k, v.label])), visibleOps[0][0], sync);
 opSelect.hidden = true;
 opSelect.setAttribute("aria-hidden", "true");
-const tiles = h("div", { class: "op-tiles", role: "radiogroup", "aria-label": "Operation" }, visibleOps.map(([k, v]) =>
+const tiles = h("div", { class: `op-tiles${visibleOps.length === 4 ? " n4" : ""}`, role: "radiogroup", "aria-label": "Operation" }, visibleOps.map(([k, v]) =>
   h("button", { type: "button", class: "op-tile", "data-op": k, role: "radio", onclick: () => { opSelect.value = k; sync(); } }, h("strong", null, TITLES[k] || v.label.replace(/ \(.*\)/, "")), h("span", null, DESCRIPTIONS[k]))));
-const editLinks = h("div", { class: "edit-links" }, h("span", { class: "muted small" }, "Need to edit a PDF instead?"),
-  TOOLS.filter((t) => t.href.startsWith("editor.html")).map((t) => h("a", { class: "chip", href: t.href }, `${t.icon} ${t.title}`)));
+// Other tools that suit the chosen file. Shown after a file is picked, so nothing is hidden but nothing crowds the page.
+const editLinks = h("div", { class: "edit-links", hidden: true });
+function refreshMoreTools() {
+  const f = picked[0];
+  const own = new Set(visibleOps.map(([k]) => k));
+  const list = f && picked.length === 1 ? suggestTools(f.name).filter((t) => !own.has(t.id)) : [];
+  editLinks.hidden = !list.length;
+  editLinks.replaceChildren(h("span", { class: "muted small" }, "Also works for this file:"), ...list.slice(0, 8).map((t) => h("a", { class: "chip", href: t.href }, `${t.icon} ${t.title}`)), h("a", { class: "chip", href: "tools.html" }, "All tools \u2192"));
+}
 const levelSelect = h("select", { id: "level", value: "medium" },
   h("option", { value: "low" }, "Low (best quality)"), h("option", { value: "medium" }, "Medium"), h("option", { value: "high" }, "High (smallest file)"));
 const langSelect = select("lang", OCR_LANGS, "eng");
@@ -117,6 +128,7 @@ function setPicked(list, { append = false } = {}) {
 }
 const showPicked = () => {
   refreshEstimate();
+  refreshMoreTools();
   if (isJpgMode()) {
     dropTitle.textContent = images.length ? `${images.length} picture${images.length === 1 ? "" : "s"} selected` : "Drop your pictures here";
     dropHint.textContent = images.length ? "click or drop to add more" : "or click to browse - you can select many";
@@ -152,7 +164,7 @@ const button = h("button", { type: "submit" }, "Start");
 
 function sync() {
   const op = opSelect.value;
-  store.set("sf_op", op);
+  if (!single) store.set("sf_op", op);
   levelBox.hidden = op !== "compress";
   langBox.hidden = op !== "ocr" && op !== "pdf_to_word";
   fileLabel.textContent = op === "jpg_to_pdf" ? `Accepted files: ${exts(op).join(", ")} - select as many as you like (up to ${MAX_IMAGES})` : `Accepted files: ${exts(op).join(", ")} - select up to ${batchMax} files to process them one after another`;
@@ -283,7 +295,8 @@ function showResult({ job, message }, ctx = {}) {
       ctx.pdfOut ? h("div", { class: "next-steps" }, h("span", { class: "muted small" }, "What next?"),
         h("button", { type: "button", class: "chip", onclick: () => next("editor.html?file=1&tab=edit&tool=text") }, "\u270e Edit this PDF"),
         h("button", { type: "button", class: "chip", onclick: () => next("editor.html?file=1&tab=organize") }, "\u2637 Organize pages"),
-        ctx.op !== "ocr" ? h("button", { type: "button", class: "chip", onclick: () => next("operations.html?file=1&op=ocr") }, "Aa Make it searchable (OCR)") : null) : null,
+        ctx.op !== "ocr" ? h("button", { type: "button", class: "chip", onclick: () => next("ocr.html?file=1") }, "Aa Make it searchable (OCR)") : null,
+        ctx.op !== "compress" ? h("button", { type: "button", class: "chip", onclick: () => next("compress.html?file=1") }, "\u21e9 Compress it") : null) : null,
     ] : null));
 }
 
@@ -317,27 +330,30 @@ async function submit(e) {
 }
 
 $("#app").replaceChildren(h("div", { class: "card wide" },
-  h("h2", null, "Operations"),
-  h("p", { class: "muted" }, "Choose what you want to do, then drop your file. Processing happens in your browser."),
+  h("h2", null, single ? PAGE_TEXT[visibleOps[0][0]][0] : "Convert files"),
+  h("p", { class: "muted" }, single ? PAGE_TEXT[visibleOps[0][0]][1] : "Pick a conversion, then drop your file. Processing happens in your browser."),
   h("form", { onsubmit: submit },
-    tiles, opSelect, editLinks,
+    single ? null : tiles, opSelect,
+    fileLabel, dropzone, fileInput, imageBox, batchBox, editLinks,
     levelBox, langBox,
-    fileLabel, dropzone, fileInput, imageBox, batchBox,
     h("p", { class: "muted small" }, `Max ${limits.max_mb} MB.`),
     errorBox, progressBox,
     h("p", null, button)),
   resultBox));
-opSelect.value = validOp(params.get("op")) ? params.get("op") : validOp(store.get("sf_op")) ? store.get("sf_op") : "compress";
+opSelect.value = validOp(params.get("op")) ? params.get("op") : validOp(store.get("sf_op")) ? store.get("sf_op") : visibleOps[0][0];
 sync();
 // A file passed from the home page or from a finished result.
 if (params.get("file")) {
   const passed = await takeHandoff();
   history.replaceState(null, "", location.pathname + (params.get("op") ? `?op=${encodeURIComponent(params.get("op"))}` : ""));
   if (passed) {
+    let handedOk = true;
     const ext = passed.name.split(".").pop().toLowerCase();
-    if (!OPS[opSelect.value].inputs.includes(ext)) { const match = visibleOps.find(([, v]) => v.inputs.includes(ext)); if (match) { opSelect.value = match[0]; sync(); } }
-    if (isJpgMode()) addImages([passed]);
-    else setPicked([passed]);
-    showPicked();
+    if (!OPS[opSelect.value].inputs.includes(ext)) { const match = visibleOps.find(([, v]) => v.inputs.includes(ext)); if (match) { opSelect.value = match[0]; sync(); } else { errorBox.replaceChildren(alertBox("error", `"${passed.name}" cannot be used here. Accepted: ${exts(opSelect.value).join(", ")}.`)); handedOk = false; } }
+    if (handedOk) {
+      if (isJpgMode()) addImages([passed]);
+      else setPicked([passed]);
+      showPicked();
+    }
   }
 }

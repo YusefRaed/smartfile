@@ -27,8 +27,12 @@ export function ladder(startLevel = "medium") {
   return [...order.slice(from).map((k) => LEVELS[k]), ...EXTRA_STEPS];
 }
 
-// compressFn(params) -> Blob. Stops at the first result that fits; otherwise returns the smallest one reached.
-export async function fitToTarget(fileSize, targetBytes, startLevel, compressFn, onStep = () => {}) {
+// A setting between two steps: t = 0 is the weaker one, t = 1 the stronger one.
+export const mixSteps = (a, b, t) => ({ quality: a.quality + (b.quality - a.quality) * t, maxDim: Math.round(a.maxDim + (b.maxDim - a.maxDim) * t), dpi: Math.round(a.dpi + (b.dpi - a.dpi) * t) });
+
+// compressFn(params) -> Blob. Stops at the first step that fits, then tries two settings in between the last failing and the first fitting
+// step, so the file lands close to the target instead of far below it. Otherwise returns the smallest result reached.
+export async function fitToTarget(fileSize, targetBytes, startLevel, compressFn, onStep = () => {}, { refine = true } = {}) {
   if (fileSize <= targetBytes) return { blob: null, fits: true, already: true, steps: 0 };
   const steps = ladder(startLevel);
   let best = null;
@@ -36,7 +40,18 @@ export async function fitToTarget(fileSize, targetBytes, startLevel, compressFn,
     onStep(i + 1, steps.length);
     const blob = await compressFn(steps[i], i);
     if (!best || blob.size < best.size) best = blob;
-    if (blob.size <= targetBytes) return { blob, fits: true, already: false, steps: i + 1 };
+    if (blob.size <= targetBytes) {
+      let fit = blob, calls = i + 1;
+      if (refine && i >= 1 && blob.size < targetBytes * 0.9) {
+        let lo = 0, hi = 1;
+        for (let k = 0; k < 2; k++) {
+          const t = (lo + hi) / 2;
+          const mid = await compressFn(mixSteps(steps[i - 1], steps[i], t), i); calls++;
+          if (mid.size <= targetBytes) { hi = t; if (mid.size > fit.size) fit = mid; } else lo = t;
+        }
+      }
+      return { blob: fit, fits: true, already: false, steps: calls };
+    }
   }
   return { blob: best, fits: false, already: false, steps: steps.length };
 }

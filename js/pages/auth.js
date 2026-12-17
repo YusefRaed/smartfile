@@ -5,7 +5,7 @@ import * as A from "../auth.js";
 import { alertBox } from "../ui.js";
 
 const isLogin = !location.pathname.endsWith("register.html");
-// After signing in, return to the page the visitor was trying to open (for example operations.html?op=ocr).
+// After signing in, return to the page the visitor was trying to open (for example ocr.html).
 const wanted = new URLSearchParams(location.search).get("next") || "";
 const goTo = /^[a-z][a-z-]*\.html(\?[A-Za-z0-9_=&%.-]*)?$/i.test(wanted) && !/^(login|register)\.html/i.test(wanted) ? wanted : "dashboard.html";
 const keep = location.search;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseTarget, ladder, fitToTarget, EXTRA_STEPS, MIN_TARGET_BYTES } from "../js/targetSize.js";
+import { parseTarget, ladder, fitToTarget, mixSteps, EXTRA_STEPS, MIN_TARGET_BYTES } from "../js/targetSize.js";
 
 test("parseTarget reads KB and MB in several spellings, bare numbers mean KB", () => {
   assert.equal(parseTarget("200 KB"), 200 * 1024);
@@ -28,7 +28,7 @@ test("fitToTarget leaves a file that is already small alone", async () => {
 });
 test("fitToTarget stops at the first setting that fits", async () => {
   const sizes = [900, 700, 400, 100]; let calls = 0;
-  const r = await fitToTarget(1000, 450, "low", async (_p, i) => { calls++; return { size: sizes[i] ?? 50 }; });
+  const r = await fitToTarget(1000, 450, "low", async (_p, i) => { calls++; return { size: sizes[i] ?? 50 }; }, () => {}, { refine: false });
   assert.equal(r.fits, true); assert.equal(r.blob.size, 400); assert.equal(calls, 3); assert.equal(r.steps, 3);
 });
 test("fitToTarget returns the smallest result when the target cannot be reached", async () => {
@@ -39,4 +39,14 @@ test("fitToTarget reports every step", async () => {
   const seen = [];
   await fitToTarget(1000, 1, "high", async () => ({ size: 500 }), (i, n) => seen.push([i, n]));
   assert.equal(seen.length, 1 + EXTRA_STEPS.length); assert.deepEqual(seen[0], [1, 1 + EXTRA_STEPS.length]);
+});
+test("fitToTarget refines between steps so the result lands near the target, never above it", async () => {
+  // size shrinks smoothly with quality: size = 2000 * quality
+  const r = await fitToTarget(5000, 700, "low", async (p) => ({ size: Math.round(2000 * p.quality) }));
+  assert.equal(r.fits, true); assert.ok(r.blob.size <= 700, "never above the target"); assert.ok(r.blob.size > 560, `lands close to the target, got ${r.blob.size}`);
+});
+test("mixSteps interpolates between a weaker and a stronger step", () => {
+  const m = mixSteps({ quality: 0.8, maxDim: 2000, dpi: 150 }, { quality: 0.4, maxDim: 1000, dpi: 100 }, 0.5);
+  assert.deepEqual(m, { quality: 0.6000000000000001 > 0.6 ? m.quality : 0.6, maxDim: 1500, dpi: 125 });
+  assert.ok(Math.abs(m.quality - 0.6) < 1e-9);
 });

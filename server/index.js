@@ -23,6 +23,8 @@ pool.on('error', (err) => console.error('PostgreSQL pool error (connection will 
 const app = express();
 app.set('trust proxy', 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' }, contentSecurityPolicy: { directives: { defaultSrc: ["'self'"], scriptSrc: ["'self'", "'wasm-unsafe-eval'"], workerSrc: ["'self'", 'blob:'], imgSrc: ["'self'", 'data:', 'blob:'], styleSrc: ["'self'", "'unsafe-inline'"], connectSrc: ["'self'"], objectSrc: ["'none'"], baseUri: ["'self'"], frameAncestors: ["'none'"] } } }));
+// Smaller downloads: gzip/brotli for text files. Optional, so the site still starts if the package is not installed yet.
+try { const { default: compression } = await import('compression'); app.use(compression()); } catch { console.log('Tip: run "npm install" to turn on response compression (faster page loads).'); }
 if (process.env.CORS_ORIGIN) app.use(cors({ origin: process.env.CORS_ORIGIN.split(',').map(x=>x.trim()) }));
 app.use(express.json({ limit: '35mb' }));
 app.use('/api', rateLimit({ windowMs: 60*1000, limit: 300, standardHeaders: true, legacyHeaders: false }));
@@ -126,7 +128,8 @@ app.get('/api/stats/admin',auth,admin,asyncRoute(async(req,res)=>{
 }));
 const __dirname=path.dirname(fileURLToPath(import.meta.url));const root=path.resolve(__dirname,'..');
 app.use(['/server','/tests','/docs','/node_modules','/README.md','/package.json','/package-lock.json','/render.yaml'], (req,res)=>res.sendStatus(404));
-app.use(express.static(root,{extensions:['html'], dotfiles:'deny', index:'index.html'}));
+// Caching: the big libraries (pdf.js, OCR, zip, Excel) change rarely, so browsers keep them for a week. Pages always revalidate.
+app.use(express.static(root,{extensions:['html'], dotfiles:'deny', index:'index.html', setHeaders:(res,file)=>{ const f=file.replace(/\\/g,'/'); if(f.includes('/libs/')) res.setHeader('Cache-Control','public, max-age=604800'); else if(f.endsWith('.html')) res.setHeader('Cache-Control','no-cache'); }}));
 app.use((err,req,res,next)=>{console.error(err);if(res.headersSent)return next(err);res.status(500).json({error:process.env.NODE_ENV==='production'?'Server error.':err.message||'Server error.'});});
 const port=Number(process.env.PORT)||3000;
 async function startDb(){

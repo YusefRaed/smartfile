@@ -24,8 +24,8 @@ function themeToggle() {
   return btn;
 }
 
-const TOOL_PAGES = ["tools.html", "tool.html", "operations.html", "editor.html"]; // pages that get the "All tools" back link
-const TOOLS_ACTIVE = ["tools.html", "tool.html", "operations.html"];
+const TOOL_PAGES = ["tools.html", "tool.html", "operations.html", "compress.html", "ocr.html", "editor.html"]; // pages that get the "All tools" back link
+const TOOLS_ACTIVE = ["tools.html", "tool.html"];
 const byId = (id) => TOOLS.find((t) => t.id === id);
 
 // A nav item with a hover menu (opens after a very short hover, or on click/focus/touch). groups: [{ title, color, tools:[tool] }]
@@ -47,7 +47,7 @@ function navMenu(label, href, active, groups, { wide = false, footer = null } = 
   wrap.addEventListener("focusout", (e) => { if (!wrap.contains(e.relatedTarget)) set(false, 0); });
   wrap.addEventListener("keydown", (e) => { if (e.key === "Escape") { set(false, 0); btn.focus(); } });
   // touch screens have no hover: the first tap opens the menu, the second follows the link
-  btn.addEventListener("click", (e) => { if (matchMedia("(hover: none)").matches && !wrap.classList.contains("open")) { e.preventDefault(); set(true, 0); } });
+  btn.addEventListener("click", (e) => { if (matchMedia("(hover: none) and (min-width: 1091px)").matches && !wrap.classList.contains("open")) { e.preventDefault(); set(true, 0); } });
   document.addEventListener("click", (e) => { if (!wrap.contains(e.target)) set(false, 0); });
   wrap.append(btn, panel);
   return wrap;
@@ -58,11 +58,14 @@ function renderNav(user) {
   const link = (href, text, on = here === href) => h("a", { href, class: on ? "active" : "" }, text);
   const nav = $("#nav");
   nav.replaceChildren(h("a", { class: "brand", href: "index.html" }, h("span", { class: "logo", "aria-hidden": "true" }, "S"), "SmartFile"));
+  nav.classList.remove("menu-open");
+  // On phones the links live behind a Menu button instead of a strip you have to scroll sideways.
+  const burger = h("button", { type: "button", class: "nav-burger", "aria-label": "Menu", "aria-expanded": "false", onclick: () => { const on = nav.classList.toggle("menu-open"); burger.setAttribute("aria-expanded", String(on)); burger.textContent = on ? "\u2715" : "\u2630"; } }, "\u2630");
   if (user) {
     nav.append(link("dashboard.html", "Dashboard"), navMenu("Tools", "tools.html", TOOLS_ACTIVE.includes(here), GROUPS.map((g) => ({ title: g.title, color: g.color, tools: toolsFor(g.ids) })), { wide: true, footer: { href: "tools.html", text: `Browse all ${TOOLS.length} tools \u2192` } }),
-      navMenu("Convert", "tools.html#convert", false, [{ color: GROUPS[0].color, tools: toolsFor(GROUPS[0].ids.concat(["ocr"])) }], { footer: { href: "tools.html", text: "All tools \u2192" } }),
-      link("operations.html?op=compress", "Compress"),
-      navMenu("PDF Editor", "editor.html", here === "editor.html", [{ color: GROUPS[2].color, tools: toolsFor(["edit_text", "sign", "markup", "watermark", "organize", "merge"]) }], { footer: { href: "editor.html", text: "Open the PDF Editor \u2192" } }), link("history.html", "History"), link("vip.html", "VIP"), link("feedback.html", "Feedback"));
+      navMenu("Convert", "operations.html", here === "operations.html", [{ color: GROUPS[0].color, tools: toolsFor(GROUPS[0].ids) }], { footer: { href: "tools.html", text: "All tools \u2192" } }),
+      link("compress.html", "Compress"), link("ocr.html", "OCR"),
+      navMenu("PDF Editor", "editor.html", here === "editor.html", [{ color: GROUPS[2].color, tools: toolsFor(["edit_text", "sign", "markup", "watermark", "organize", "merge"]) }], { footer: { href: "editor.html", text: "Open the PDF Editor \u2192" } }), link("history.html", "History"), link("vip.html", "VIP"));
     if (user.role === "admin") nav.append(link("admin.html", "Admin"));
     nav.append(h("span", { class: "spacer" }), h("span", { class: `badge role-${user.role}` }, ROLE_LABEL[user.role]),
       h("span", { class: "muted small hide-mobile" }, user.email),
@@ -70,19 +73,19 @@ function renderNav(user) {
   } else {
     nav.append(h("span", { class: "spacer" }), link("login.html", "Login"), link("register.html", "Register"));
   }
-  nav.append(themeToggle());
+  nav.append(themeToggle(), burger);
 }
 
 function renderFooter() {
   if (document.querySelector(".site-footer")) return;
   const footer = h("footer", { class: "site-footer" },
     h("div", null, h("strong", null, "SmartFile"), h("span", { class: "muted" }, " - compress, convert, OCR and edit your documents.")),
-    h("div", { class: "muted small" }, "Your files are processed in your browser. Web Programming Capstone project."));
+    h("div", { class: "muted small" }, "Your files are processed in your browser. ", h("a", { href: "feedback.html" }, "Send feedback"), " - Web Programming Capstone project."));
   (document.querySelector(".container") || document.body).append(footer);
 }
 
 export async function refreshNav() {
-  const user = await currentUser();
+  const user = await currentUser({ fresh: true }); // a plan may just have changed
   renderNav(user);
   renderFooter();
   return user;

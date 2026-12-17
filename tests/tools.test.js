@@ -9,7 +9,7 @@ test('the home grid has 20 tools, which fills five rows of four', () => {
   assert.equal(new Set(ids(TOOLS)).size, 20);
 });
 test('every tool opens an existing page and a valid tool in it', () => {
-  for (const t of TOOLS) assert.match(t.href, /^(operations|editor|tool)\.html\?(op|tab|tool)=/, t.id);
+  for (const t of TOOLS) assert.match(t.href, /^(operations|editor|tool)\.html\?(op|tab|tool)=|^(compress|ocr)\.html$/, t.id);
 });
 test('searchTools finds tools by what people type, including partial words', () => {
   assert.ok(ids(searchTools('merge')).includes('merge'));

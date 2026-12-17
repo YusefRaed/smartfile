@@ -1,5 +1,9 @@
 const TOKEN_KEY = 'sf_tokens';
 let cachedUser = null;
+// /auth/me is asked for by the page shell, the nav and the page itself. One short-lived shared request is enough.
+let meCall = null, meAt = 0;
+const fetchMe = (fresh = false) => { if (fresh || !meCall || Date.now() - meAt > 4000) { meAt = Date.now(); meCall = apiGet('/auth/me'); meCall.catch(() => { meCall = null; }); } return meCall; };
+const forgetMe = () => { meCall = null; };
 const readTokens = () => {
   try { return JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null'); }
   catch { return null; }
@@ -39,11 +43,11 @@ async function request(path, method = 'GET', body = undefined, retry = true) {
 const apiGet = (path) => request(path, 'GET');
 const apiPost = (path, body) => request(path, 'POST', body);
 
-export async function register(email,password){const d=await apiPost('/auth/register',{email,password});saveTokens(d.tokens);cachedUser=d.user;return d.user;}
-export async function login(email,password){const d=await apiPost('/auth/login',{email,password});saveTokens(d.tokens);cachedUser=d.user;return d.user;}
-export async function logout(){try{const t=JSON.parse(localStorage.getItem('sf_tokens')||'{}');await apiPost('/auth/logout',{refresh:t.refresh});}finally{clearTokens();cachedUser=null;}}
-export async function currentUser(){try{const d=await apiGet('/auth/me');cachedUser=d.user;return d.user;}catch(e){if(e.status===401){cachedUser=null;return null;}throw e;}}
-export async function me(){return apiGet('/auth/me').then(d=>({user:d.user,limits:d.limits,subscription:d.subscription}));}
+export async function register(email,password){const d=await apiPost('/auth/register',{email,password});saveTokens(d.tokens);cachedUser=d.user;forgetMe();return d.user;}
+export async function login(email,password){const d=await apiPost('/auth/login',{email,password});saveTokens(d.tokens);cachedUser=d.user;forgetMe();return d.user;}
+export async function logout(){try{const t=JSON.parse(localStorage.getItem('sf_tokens')||'{}');await apiPost('/auth/logout',{refresh:t.refresh});}finally{clearTokens();cachedUser=null;forgetMe();}}
+export async function currentUser({ fresh = false } = {}){try{const d=await fetchMe(fresh);cachedUser=d.user;return d.user;}catch(e){if(e.status===401){cachedUser=null;return null;}throw e;}}
+export async function me({ fresh = false } = {}){return fetchMe(fresh).then(d=>({user:d.user,limits:d.limits,subscription:d.subscription}));}
 export async function adminInfo(){return apiGet('/auth/admin-count');}
 export async function adminCount(){return (await adminInfo()).count;}
 export async function createAdmin(email,password,setup_key){return (await apiPost('/auth/setup-admin',{email,password,setup_key})).user;}
