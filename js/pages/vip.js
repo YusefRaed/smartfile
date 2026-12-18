@@ -22,6 +22,30 @@ async function act(fn, ok) {
   await render();
 }
 
+const tick = (t) => h("li", null, h("span", { class: "tick", "aria-hidden": "true" }, "\u2713"), t);
+const F = LIMITS.free, V = LIMITS.vip;
+const freeFeatures = [`Files up to ${F.maxMb} MB`, `History: your last ${F.history} files, deleted after ${F.historyHours} hours`, `Batch up to ${F.batch} files at once`, `OCR up to ${F.ocrPages} pages`, "All tools: convert, compress, merge, split, crop, number, compare", "PDF Editor: edit text, sign, highlight, watermark"];
+const vipFeatures = [`Files up to ${V.maxMb} MB`, `History: your last ${V.history} files, no auto-delete`, `Batch up to ${V.batch} files at once`, `OCR up to ${V.ocrPages} pages`, "Every tool and the full PDF Editor", "Priority for new features"];
+
+function freeCard(sub) {
+  return h("div", { class: "price-card" },
+    sub ? null : h("span", { class: "price-tag current" }, "Your plan"),
+    h("h3", null, "Free"), h("p", { class: "price" }, "$0", h("small", null, " forever")),
+    h("p", { class: "muted" }, "Everything you need for everyday documents."),
+    h("ul", null, freeFeatures.map(tick)),
+    h("a", { class: "btn price-btn", href: "tools.html" }, "Start for free"));
+}
+function vipCard(p, sub, all) {
+  const yearly = p.duration_days >= 300, perMonth = p.price_cents / (p.duration_days / 30);
+  const monthly = all.find((x) => x.duration_days < 300), save = yearly && monthly ? Math.round((1 - p.price_cents / (monthly.price_cents * (p.duration_days / 30))) * 100) : 0;
+  return h("div", { class: `price-card vip ${yearly ? "best" : ""}` },
+    yearly ? h("span", { class: "price-tag" }, save > 0 ? `Best value: save ${save}%` : "Best value") : null,
+    h("h3", null, p.name), h("p", { class: "price" }, fmtMoney(p.price_cents, p.currency), h("small", null, yearly ? " / year" : " / month")),
+    h("p", { class: "muted" }, yearly ? `Only ${fmtMoney(Math.round(perMonth), p.currency)} a month, ${p.duration_days} days of access.` : `${p.duration_days} days of access, cancel any time.`),
+    h("ul", null, vipFeatures.map(tick)),
+    h("button", { class: "price-btn", disabled: user.role === "admin", onclick: () => act(() => checkout(user, p.code), "VIP activated. History now keeps your last 50 files.") }, `${sub ? "Extend" : "Subscribe"} (demo payment)`));
+}
+
 async function render() {
   const { subscription: sub, payments } = await subscriptionInfo(user);
   body.replaceChildren(
@@ -29,12 +53,7 @@ async function render() {
       badge("role-vip", `VIP ${sub.status}`),
       h("p", null, `${sub.plan?.name}: ${sub.status === "cancelled" ? "cancelled, access ends" : "active until"} `, h("strong", null, fmtDate(sub.expires_at)), "."),
       sub.status === "active" ? h("button", { class: "danger", onclick: () => confirm("Cancel your subscription? VIP stays active until it expires.") && act(() => cancelSubscription(user), "Subscription cancelled. VIP stays active until it expires.") }, "Cancel subscription") : null) : null,
-    h("p", { class: "muted" }, `Free: your last ${LIMITS.free.history} files are kept for ${LIMITS.free.historyHours} hours, ${LIMITS.free.maxMb} MB files, OCR up to ${LIMITS.free.ocrPages} pages. VIP: your last ${LIMITS.vip.history} files are kept in History, ${LIMITS.vip.maxMb} MB files, OCR up to ${LIMITS.vip.ocrPages} pages, and future premium features.`),
-    h("div", { class: "grid" }, plans.map((p) => h("div", { class: "card" },
-      h("h3", null, p.name),
-      h("p", { class: "stat-value" }, fmtMoney(p.price_cents, p.currency)),
-      h("p", { class: "muted" }, `${p.duration_days} days of access`),
-      h("button", { disabled: user.role === "admin", onclick: () => act(() => checkout(user, p.code), "VIP activated. History now keeps your last 50 files.") }, `${sub ? "Extend" : "Subscribe"} (demo payment)`)))),
+    h("div", { class: "pricing" }, freeCard(sub), ...plans.map((p) => vipCard(p, sub, plans))),
     h("p", { class: "muted small" }, "Demo mode: no real charge is made."),
     payments.length ? h("div", { class: "card table-wrap" }, h("h3", null, "Payments"), h("table", null,
       h("thead", null, h("tr", null, ["Date", "Amount", "Status", "Reference"].map((t) => h("th", null, t)))),

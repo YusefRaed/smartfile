@@ -17,6 +17,7 @@ const limits = limitsFor(user.role);
 const limitBytes = (user.role === "user" ? LIMITS.free : LIMITS.vip).maxMb * 1048576;
 const list = TOOLS.filter((t) => t.href.startsWith("tool.html"));
 const params = new URLSearchParams(location.search);
+if (["pdf_to_jpg", "pdf_to_png"].includes(params.get("tool"))) location.replace(`operations.html?op=${params.get("tool")}`);
 let tool = list.some((t) => t.id === params.get("tool")) ? params.get("tool") : "split";
 let fileA = null, fileB = null, docA = null, pagesA = 0, opts = {}, busy = false;
 
@@ -210,7 +211,7 @@ function selectTool(id) {
 }
 list.forEach((t) => tiles.append(h("button", { type: "button", class: "sec op-tile", role: "radio", "data-tool": t.id, "aria-checked": String(t.id === tool), onclick: () => selectTool(t.id) }, t.title, h("span", null, t.text))));
 
-$("#app").append(h("section", { class: "page-head" }, h("h1", null, "PDF Tools"), h("p", { class: "muted" }, "Split, convert, crop, number and compare PDFs. Files stay in your browser; results are saved to History.")),
+$("#app").append(h("section", { class: "page-head" }, h("h1", null, "PDF Tools"), h("p", { class: "muted" }, "Split, extract, crop, number and compare PDFs. Files stay in your browser; results are saved to History.")),
   tiles, info, dropA.box, dropA.inp, dropB.box, dropB.inp, errorBox, optionBox, h("p", null, runBtn), progressBox, resultBox);
 buildOptions();
 if (params.get("file")) {

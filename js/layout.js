@@ -25,7 +25,7 @@ function themeToggle() {
 }
 
 const TOOL_PAGES = ["tools.html", "tool.html", "operations.html", "compress.html", "ocr.html", "editor.html"]; // pages that get the "All tools" back link
-const TOOLS_ACTIVE = ["tools.html", "tool.html"];
+const TOOLS_ACTIVE = ["tools.html"];
 const byId = (id) => TOOLS.find((t) => t.id === id);
 
 // A nav item with a hover menu (opens after a very short hover, or on click/focus/touch). groups: [{ title, color, tools:[tool] }]
@@ -63,8 +63,9 @@ function renderNav(user) {
   const burger = h("button", { type: "button", class: "nav-burger", "aria-label": "Menu", "aria-expanded": "false", onclick: () => { const on = nav.classList.toggle("menu-open"); burger.setAttribute("aria-expanded", String(on)); burger.textContent = on ? "\u2715" : "\u2630"; } }, "\u2630");
   if (user) {
     nav.append(link("dashboard.html", "Dashboard"), navMenu("Tools", "tools.html", TOOLS_ACTIVE.includes(here), GROUPS.map((g) => ({ title: g.title, color: g.color, tools: toolsFor(g.ids) })), { wide: true, footer: { href: "tools.html", text: `Browse all ${TOOLS.length} tools \u2192` } }),
-      navMenu("Convert", "operations.html", here === "operations.html", [{ color: GROUPS[0].color, tools: toolsFor(GROUPS[0].ids) }], { footer: { href: "tools.html", text: "All tools \u2192" } }),
+      navMenu("Convert", "operations.html", here === "operations.html", [{ color: GROUPS[0].color, tools: toolsFor(GROUPS[0].ids) }], { footer: { href: "operations.html", text: "Open the Convert page \u2192" } }),
       link("compress.html", "Compress"), link("ocr.html", "OCR"),
+      navMenu("PDF Tools", "tool.html", here === "tool.html", [{ color: GROUPS[1].color, tools: toolsFor(["split", "extract_pages", "extract_images", "crop", "numbers", "compare"]) }], { footer: { href: "tool.html", text: "Open PDF Tools \u2192" } }),
       navMenu("PDF Editor", "editor.html", here === "editor.html", [{ color: GROUPS[2].color, tools: toolsFor(["edit_text", "sign", "markup", "watermark", "organize", "merge"]) }], { footer: { href: "editor.html", text: "Open the PDF Editor \u2192" } }), link("history.html", "History"), link("vip.html", "VIP"));
     if (user.role === "admin") nav.append(link("admin.html", "Admin"));
     nav.append(h("span", { class: "spacer" }), h("span", { class: `badge role-${user.role}` }, ROLE_LABEL[user.role]),

@@ -848,3 +848,31 @@ html[data-theme="dark"] .crop-wrap, html[data-theme="dark"] .page-wrap canvas, h
 .expiry { color: #b45309; }
 html[data-theme="dark"] .history-banner { background: #3a2f17; border-color: #7a5a1e; }
 html[data-theme="dark"] .expiry { color: #f6b75b; }
+
+/* Pricing: Free, VIP Monthly, VIP Yearly */
+.pricing { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem; margin: 1rem 0; align-items: stretch; }
+.price-card { position: relative; display: flex; flex-direction: column; padding: 1.6rem 1.5rem; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); box-shadow: var(--shadow-sm, 0 2px 8px rgba(20, 35, 70, .06)); }
+.price-card h3 { margin: 0 0 .3rem; font-size: 1.2rem; }
+.price-card.vip { border-color: #b9c8f2; background: linear-gradient(180deg, #f4f7ff, var(--surface) 55%); }
+.price-card.best { border: 2px solid var(--primary); box-shadow: 0 12px 34px rgba(37, 99, 235, .18); }
+.price { margin: .2rem 0 .4rem; font-size: 2.4rem; font-weight: 800; letter-spacing: -.04em; color: #1d376e; }
+.price small { font-size: .95rem; font-weight: 500; letter-spacing: 0; color: var(--muted, #6b7a90); }
+.price-card ul { flex: 1; margin: 1rem 0 1.4rem; padding: 0; list-style: none; }
+.price-card li { display: flex; gap: .55rem; align-items: flex-start; padding: .35rem 0; color: #44546d; line-height: 1.35; }
+.price-card .tick { flex: 0 0 20px; height: 20px; margin-top: 1px; display: inline-grid; place-items: center; border-radius: 50%; background: #dcfce7; color: #15803d; font-size: .75rem; font-weight: 800; }
+.price-tag { position: absolute; top: -13px; right: 18px; padding: .25rem .8rem; border-radius: 999px; background: var(--primary); color: #fff; font-size: .78rem; font-weight: 700; }
+.price-tag.current { background: #0d9488; }
+.price-btn { display: block; width: 100%; padding: .85rem 1rem; text-align: center; font-size: 1rem; font-weight: 700; }
+a.price-btn { border-radius: 12px; text-decoration: none; }
+@media (max-width: 900px) { .pricing { grid-template-columns: minmax(0, 1fr); } }
+html[data-theme="dark"] .price-card.vip { background: linear-gradient(180deg, #1b2740, var(--surface) 55%); border-color: #3b4f80; }
+html[data-theme="dark"] .price, html[data-theme="dark"] .price-card li { color: #dbe5fb; }
+
+/* Convert page: full width, three conversions per row, same look as PDF Tools */
+.convert-page { width: 100%; }
+.convert-page h2 { margin: 0 0 .3rem; }
+.op-tiles.convert-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem; margin: 1rem 0 1.2rem; }
+.convert-tiles .op-tile { min-height: 84px; padding: 1rem 1.1rem; }
+.convert-page > form, .convert-page > .image-runner { display: grid; gap: .6rem; }
+.convert-page form[hidden], .image-runner[hidden] { display: none; }
+@media (max-width: 760px) { .op-tiles.convert-tiles { grid-template-columns: minmax(0, 1fr); } }

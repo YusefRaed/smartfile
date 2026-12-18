@@ -14,8 +14,8 @@ export const TOOLS = [
   { id: "markup", icon: "\u25ac", title: "Highlight & mark up", text: "Highlight, underline or strike out text.", href: "editor.html?tab=edit&tool=highlight", words: "highlight underline strike strikethrough mark annotate", types: ["pdf"] },
   { id: "split", icon: "\u2702", title: "Split PDF", text: "Cut a PDF into parts by ranges, every N pages or one page each.", href: "tool.html?tool=split", words: "split divide separate cut break ranges pages zip", types: ["pdf"] },
   { id: "extract_pages", icon: "\u21f1", title: "Extract pages", text: "Keep only the pages you pick, in one new PDF.", href: "tool.html?tool=extract_pages", words: "extract select pick keep pages remove delete", types: ["pdf"] },
-  { id: "pdf_to_jpg", icon: "J", title: "PDF to JPG", text: "Turn pages into JPG pictures.", href: "tool.html?tool=pdf_to_jpg", words: "pdf jpg jpeg image picture convert export pages", types: ["pdf"] },
-  { id: "pdf_to_png", icon: "P", title: "PDF to PNG", text: "Turn pages into sharp PNG pictures.", href: "tool.html?tool=pdf_to_png", words: "pdf png image picture convert export pages", types: ["pdf"] },
+  { id: "pdf_to_jpg", icon: "J", title: "PDF to JPG", text: "Turn pages into JPG pictures.", href: "operations.html?op=pdf_to_jpg", words: "pdf jpg jpeg image picture convert export pages", types: ["pdf"] },
+  { id: "pdf_to_png", icon: "P", title: "PDF to PNG", text: "Turn pages into sharp PNG pictures.", href: "operations.html?op=pdf_to_png", words: "pdf png image picture convert export pages", types: ["pdf"] },
   { id: "extract_images", icon: "\u25a3", title: "Extract images", text: "Pull the pictures out of a PDF. JPEGs keep full quality.", href: "tool.html?tool=extract_images", words: "extract images pictures photos pull save", types: ["pdf"] },
   { id: "crop", icon: "\u2b1a", title: "Crop PDF", text: "Drag a box on the page and trim the margins.", href: "tool.html?tool=crop", words: "crop trim margins cut box", types: ["pdf"] },
   { id: "numbers", icon: "#", title: "Add page numbers", text: "Number every page: position, format and start.", href: "tool.html?tool=numbers", words: "page numbers number numbering footer header", types: ["pdf"] },
@@ -43,7 +43,7 @@ export const withFile = (href) => `${href}${href.includes("?") ? "&" : "?"}file=
 
 // How tools are grouped on the Tools page and on the home page. Every tool belongs to exactly one group.
 export const GROUPS = [
-  { id: "convert", color: "#2f6fed", title: "Convert", text: "Change a file into another format", ids: ["word_to_pdf", "excel_to_pdf", "jpg_to_pdf", "pdf_to_word", "pdf_to_jpg", "pdf_to_png"] },
+  { id: "convert", color: "#2f6fed", title: "Convert", text: "Change a file into another format", ids: ["word_to_pdf", "pdf_to_word", "excel_to_pdf", "pdf_to_jpg", "pdf_to_png", "jpg_to_pdf"] },
   { id: "pages", color: "#0d9488", title: "Organize pages", text: "Merge, split, reorder, crop and number", ids: ["merge", "split", "extract_pages", "organize", "crop", "numbers"] },
   { id: "edit", color: "#7c3aed", title: "Edit & mark up", text: "Change text, sign, highlight, stamp", ids: ["edit_text", "sign", "markup", "watermark"] },
   { id: "smart", color: "#d97706", title: "Shrink, read & compare", text: "Make smaller, searchable or find differences", ids: ["compress", "ocr", "extract_images", "compare"] },
