@@ -918,3 +918,5 @@ html[data-theme="dark"] .cmp-body { background: #161d2d; }
 .crop-badges { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .crop-badge { display: inline-flex; align-items: center; gap: .3rem; padding: .2rem .3rem .2rem .7rem; border-radius: 999px; background: #ccfbf1; color: #0f5f57; font-weight: 700; font-size: .85rem; }
 .crop-badge button { min-width: 0; height: 22px; width: 22px; padding: 0; border-radius: 50%; background: transparent; color: inherit; box-shadow: none; font-size: .7rem; }
+
+.edit-side .compare-open { position: static; width: 100%; min-height: 44px; font-weight: 700; }

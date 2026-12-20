@@ -56,7 +56,7 @@ const budgetEl = h("div", { class: "budget-note" });
 function updateBudget() {
   if (vip) return;
   budgetEl.classList.toggle("empty", budget.left <= 0);
-  budgetEl.replaceChildren(budget.left > 0 ? `Edit text: ${budget.left} of ${budget.limit} characters left` : "Edit text allowance used up.", budget.left <= 0 ? [" ", h("a", { href: "vip.html" }, "Get VIP for unlimited")] : null);
+  budgetEl.replaceChildren(...(budget.left > 0 ? [`Edit text: ${budget.left} of ${budget.limit} characters left`] : ["Edit text allowance used up. ", h("a", { href: "vip.html" }, "Get VIP for unlimited")]));
   stage.querySelectorAll(".overlay input.tl:not(.added)").forEach((el) => { el.readOnly = !budget.canSpend(1); });
 }
 budget.onChange(() => updateBudget());
@@ -600,7 +600,7 @@ function editView() {
         mode === "draw" ? h("div", { class: "sig-actions" }, saveSigBtn, useSigBtn, delSigBtn) : null) : null,
       h("p", { class: "muted small" }, HINTS[mode]),
       h("label", { class: "check", for: "flatten" }, flattenBox, " Permanently remove original content under edits (turns edited pages into images)"),
-      h("button", { type: "button", class: "side-tab", id: "compare-btn", title: "Open a big window with the original page next to your edited page", onclick: openCompare }, "Compare")),
+      h("button", { type: "button", class: "sec compare-open", id: "compare-btn", title: "Open a big window with the original page next to your edited page", onclick: openCompare }, "Compare")),
     h("div", { class: "edit-main" }, stage));
 }
 
