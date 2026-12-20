@@ -7,7 +7,7 @@ import { putHandoff } from "./handoff.js";
 
 const tile = (t) => h("a", { class: "feature", href: t.href, "data-id": t.id, style: `--accent:${accent(t.id)}` },
   h("span", { class: "feature-icon", "aria-hidden": "true" }, t.icon),
-  h("span", { class: "feature-copy" }, h("h3", null, t.title), h("p", null, t.text)));
+  h("span", { class: "feature-copy" }, h("h3", null, t.title, t.vip ? h("span", { class: "vip-badge" }, "VIP") : null), h("p", null, t.text)));
 
 export function toolPicker({ autofocus = false } = {}) {
   let query = "", group = GROUPS.some((g) => `#${g.id}` === location.hash) ? location.hash.slice(1) : "all";

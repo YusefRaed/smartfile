@@ -97,3 +97,7 @@ CREATE INDEX IF NOT EXISTS auth_sessions_user_idx ON auth_sessions(user_id);
 INSERT INTO plans(code,name,price_cents,currency,duration_days,is_active)
 VALUES ('monthly','VIP Monthly',499,'USD',30,TRUE),('yearly','VIP Yearly',4999,'USD',365,TRUE)
 ON CONFLICT (code) DO NOTHING;
+
+-- PDF Editor: how many "Edit text" characters a free user has used in the current period
+ALTER TABLE users ADD COLUMN IF NOT EXISTS edit_chars_used INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS edit_chars_since TIMESTAMPTZ;

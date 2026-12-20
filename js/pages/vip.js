@@ -1,5 +1,5 @@
 import { h, $, fmtDate, fmtMoney } from "../util.js";
-import { LIMITS } from "../config.js";
+import { LIMITS, EDITOR } from "../config.js";
 import { initPage, refreshNav } from "../layout.js";
 import { cancelSubscription, checkout, listPlans, subscriptionInfo } from "../billing.js";
 import { alertBox, badge } from "../ui.js";
@@ -24,8 +24,8 @@ async function act(fn, ok) {
 
 const tick = (t) => h("li", null, h("span", { class: "tick", "aria-hidden": "true" }, "\u2713"), t);
 const F = LIMITS.free, V = LIMITS.vip;
-const freeFeatures = [`Files up to ${F.maxMb} MB`, `History: your last ${F.history} files, deleted after ${F.historyHours} hours`, `Batch up to ${F.batch} files at once`, `OCR up to ${F.ocrPages} pages`, "All tools: convert, compress, merge, split, crop, number, compare", "PDF Editor: edit text, sign, highlight, watermark"];
-const vipFeatures = [`Files up to ${V.maxMb} MB`, `History: your last ${V.history} files, no auto-delete`, `Batch up to ${V.batch} files at once`, `OCR up to ${V.ocrPages} pages`, "Every tool and the full PDF Editor", "Priority for new features"];
+const freeFeatures = [`Files up to ${F.maxMb} MB`, `History: your last ${F.history} files, deleted after ${F.historyHours} hours`, `Batch up to ${F.batch} files at once`, `OCR up to ${F.ocrPages} pages`, "All conversions, compress, merge, split, crop, number, compare", `PDF Editor: organize pages, merge, watermark, add text, edit ${EDITOR.freeChars} characters of text`];
+const vipFeatures = [`Files up to ${V.maxMb} MB`, `History: your last ${V.history} files, no auto-delete`, `Batch up to ${V.batch} files at once`, `OCR up to ${V.ocrPages} pages`, "Everything in Free", "Full PDF Editor: draw & sign, highlight, underline, strike out, erase area, delete picture", "Unlimited text editing and find & replace"];
 
 function freeCard(sub) {
   return h("div", { class: "price-card" },

@@ -6,6 +6,7 @@ import { initPage } from "../layout.js";
 import { me } from "../auth.js";
 import { recordJob } from "../jobs.js";
 import { alertBox } from "../ui.js";
+import { isLockedMode, modeFeature, stepCost, createBudget, isUnlimited } from "../editBudget.js";
 import { validateFile, openPdf, pdfjs } from "../processing.js";
 import { takeHandoff } from "../handoff.js";
 import { createLanePages, totalPages, flatPages, movePageAcross, rotateLanePage, duplicateLanePage, removeLanePage, removeLane, lanesChanged, rebuildLanes, luminance, nextKey } from "../pageOps.js";
@@ -13,6 +14,10 @@ import { groupTextLines, exportMerged, applyEdits, applyWatermark, classifyFont,
 
 const user = await initPage({ access: "user" });
 const { limits } = await me(user);
+// Free users: Edit text is limited to 30 characters, and some tools are VIP only (rules in js/config.js, saved per account on the server).
+const budget = createBudget(user.role);
+await budget.load();
+const vip = isUnlimited(user.role);
 const MAX_PAGES = 300;
 const NS = "http://www.w3.org/2000/svg";
 const sv = (tag, attrs = {}) => { const el = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v); return el; };
@@ -35,10 +40,26 @@ const MARKS = ["highlight", "underline", "strike"], DRAW_MODES = ["draw", ...MAR
 const params = new URLSearchParams(location.search);
 const START = { tab: ["organize", "edit", "watermark"].includes(params.get("tab")) ? params.get("tab") : "organize", hint: params.get("hint") };
 if (["text", "add", "draw", "highlight", "underline", "strike", "image", "erase"].includes(params.get("tool"))) mode = params.get("tool");
+let startLocked = null;
+if (isLockedMode(user.role, mode)) { startLocked = mode; mode = "text"; }
 
 const messages = h("div");
 const say = (kind, text) => messages.replaceChildren(alertBox(kind, text));
-const root = h("div", { class: "card wide" });
+const root = h("div", { class: "card wide editor-card" });
+
+function upgradeNote(text) {
+  messages.replaceChildren(h("div", { class: "alert info upgrade-note" }, h("span", null, text), h("a", { class: "btn", href: "vip.html" }, "See VIP")));
+  messages.scrollIntoView?.({ block: "nearest" });
+}
+const lockedText = (key) => `${modeFeature[key]} is a VIP tool. Free accounts can organize pages, merge, add a watermark, add text and edit up to ${budget.limit} characters of text.`;
+const budgetEl = h("div", { class: "budget-note" });
+function updateBudget() {
+  if (vip) return;
+  budgetEl.classList.toggle("empty", budget.left <= 0);
+  budgetEl.replaceChildren(budget.left > 0 ? `Edit text: ${budget.left} of ${budget.limit} characters left` : "Edit text allowance used up.", budget.left <= 0 ? [" ", h("a", { href: "vip.html" }, "Get VIP for unlimited")] : null);
+  stage.querySelectorAll(".overlay input.tl:not(.added)").forEach((el) => { el.readOnly = !budget.canSpend(1); });
+}
+budget.onChange(() => updateBudget());
 const syncMain = () => { const first = docs.values().next().value; pdf = first?.pdf ?? null; bytes = first?.bytes ?? null; };
 const newLane = (d) => ({ id: ++laneSeq, name: stemOf(d.name), pages: createLanePages(d.pdf.numPages, d.id) });
 const laneMeta = () => lanes.filter((l) => l.pages.length).map((l) => ({ id: l.id, name: l.name, count: l.pages.length }));
@@ -280,7 +301,7 @@ function renderShell() {
     h("div", { class: "tabs" }, tabBtn("organize", "Organize pages"), tabBtn("edit", "Edit & draw"), tabBtn("watermark", "Watermark")),
     messages,
     tab === "organize" ? organizerView() : tab === "edit" ? editView() : watermarkView());
-  if (tab === "edit") renderEditPage();
+  if (tab === "edit") { renderEditPage(); if (startLocked) { upgradeNote(lockedText(startLocked)); startLocked = null; } }
 }
 
 function restoreBanner() {
@@ -395,7 +416,11 @@ function watermarkView() {
 }
 
 // ----- editor: text, drawing, pictures -----
-const modeBtn = (key, label) => h("button", { type: "button", class: `${mode === key ? "on" : "sec"} mode-btn`, "data-mode": key, onclick: () => { mode = key; renderShell(); } }, label);
+const modeBtn = (key, label) => {
+  const locked = isLockedMode(user.role, key);
+  return h("button", { type: "button", class: `${mode === key ? "on" : "sec"} mode-btn${locked ? " locked" : ""}`, "data-mode": key, title: locked ? "VIP tool" : "",
+    onclick: () => { if (locked) return upgradeNote(lockedText(key)); mode = key; renderShell(); } }, label, locked ? h("span", { class: "vip-badge" }, "VIP") : null);
+};
 const sizeInput = h("input", { type: "number", id: "tsize", min: 4, max: 200, step: 0.5, value: 14, "aria-label": "Font size" });
 const colorInput = h("input", { type: "color", id: "tcolor", value: "#000000", "aria-label": "Text color" });
 const famSel = h("select", { id: "tfam", "aria-label": "Font style" }, h("option", { value: "sans" }, "Sans (Arial)"), h("option", { value: "serif" }, "Serif (Times)"), h("option", { value: "mono" }, "Mono (Courier)"));
@@ -546,39 +571,70 @@ function removeLastDrawing() {
 }
 
 function editView() {
-  const go = (n) => { editPage = Math.max(0, Math.min(pdf.numPages - 1, n)); pageInput.value = editPage + 1; renderEditPage(); };
   pageInput.max = pdf.numPages; pageInput.value = editPage + 1;
-  pageInput.onchange = () => go((Number(pageInput.value) || 1) - 1);
+  pageInput.onchange = () => goTo((Number(pageInput.value) || 1) - 1);
   zoomSel.onchange = () => renderEditPage();
   setTarget(null);
   updatePending(false);
   penColor.value = toolColors[mode] || "#111827";
   penWidth.value = String(penWidthValue);
   const textMode = mode === "text" || mode === "add";
-  return h("div", { class: "edit-view" },
-    h("div", { class: "edit-toolbar" },
-      h("div", { class: "mode-group", role: "group", "aria-label": "Tool" }, MODES.map(([k, t]) => modeBtn(k, t))),
-      h("div", { class: "page-nav" },
-        h("button", { type: "button", class: "sec", disabled: editPage === 0, onclick: () => go(editPage - 1) }, "Prev"),
-        h("span", null, "Page"), pageInput, h("span", { class: "muted" }, `of ${pdf.numPages}`),
-        h("button", { type: "button", class: "sec", disabled: editPage >= pdf.numPages - 1, onclick: () => go(editPage + 1) }, "Next")),
-      h("div", { class: "page-nav" }, h("label", { for: "tzoom" }, "Zoom"), zoomSel),
-      undoBtn, redoBtn,
-      h("button", { type: "button", class: "sec", onclick: () => { delete edits[editPage]; renderEditPage(); updatePending(); } }, "Reset this page"),
-      pendingNote),
-    textMode ? h("div", { class: "edit-toolbar fmt-bar" },
-      famSel, boldBtn, italicBtn, h("label", { for: "tsize" }, "Size"), sizeInput, h("label", { for: "tcolor" }, "Color"), colorInput, fmtLabel,
-      mode === "text" ? h("div", { class: "find-box" }, findInput, replInput, h("button", { type: "button", class: "sec", onclick: replaceOnPage }, "Replace on page")) : null) : null,
-    DRAW_MODES.includes(mode) ? h("div", { class: "edit-toolbar fmt-bar" },
-      h("label", { for: "pencolor" }, "Color"), penColor,
-      mode === "draw" ? [h("label", { for: "penwidth" }, "Width"), penWidth] : null,
-      h("button", { type: "button", class: "sec", onclick: removeLastDrawing }, "Remove last"),
-      mode === "draw" ? h("div", { class: "sig-actions" }, saveSigBtn, useSigBtn, delSigBtn) : null) : null,
-    h("p", { class: "muted small" }, HINTS[mode]),
-    h("label", { class: "check", for: "flatten" }, flattenBox, " Permanently remove original content under edits (turns edited pages into images)"),
-    stage,
-    h("button", { type: "button", class: `side-tab${compare ? " on" : ""}`, id: "compare-btn", "aria-pressed": String(compare), title: "Show the original page next to your edited page",
-      onclick: () => { compare = !compare; renderShell(); } }, compare ? "Hide compare" : "Compare"));
+  updateBudget();
+  const sideGroup = (title, ...kids) => h("div", { class: "side-group" }, title ? h("h4", null, title) : null, ...kids);
+  return h("div", { class: "edit-layout" },
+    h("aside", { class: "edit-side", "aria-label": "Editing tools" },
+      sideGroup("Tools", h("div", { class: "mode-list", role: "group", "aria-label": "Tool" }, MODES.map(([k, t]) => modeBtn(k, t))), vip ? null : budgetEl),
+      sideGroup("Page",
+        h("div", { class: "page-nav" },
+          h("button", { type: "button", class: "sec", disabled: editPage === 0, onclick: () => goTo(editPage - 1) }, "Prev"), pageInput,
+          h("span", { class: "muted" }, `of ${pdf.numPages}`),
+          h("button", { type: "button", class: "sec", disabled: editPage >= pdf.numPages - 1, onclick: () => goTo(editPage + 1) }, "Next")),
+        h("div", { class: "page-nav" }, h("label", { for: "tzoom" }, "Zoom"), zoomSel)),
+      sideGroup(null, h("div", { class: "side-actions" }, undoBtn, redoBtn, h("button", { type: "button", class: "sec", onclick: () => { delete edits[editPage]; renderEditPage(); updatePending(); } }, "Reset this page")), pendingNote),
+      textMode ? sideGroup("Text", h("div", { class: "fmt-bar" }, famSel, boldBtn, italicBtn, h("label", { for: "tsize" }, "Size"), sizeInput, h("label", { for: "tcolor" }, "Color"), colorInput), fmtLabel,
+        mode === "text" ? h("div", { class: "find-box" }, findInput, replInput, h("button", { type: "button", class: "sec", onclick: replaceOnPage }, vip ? "Replace on page" : "Replace on page (VIP)")) : null) : null,
+      DRAW_MODES.includes(mode) ? sideGroup("Pen", h("div", { class: "fmt-bar" },
+        h("label", { for: "pencolor" }, "Color"), penColor,
+        mode === "draw" ? [h("label", { for: "penwidth" }, "Width"), penWidth] : null,
+        h("button", { type: "button", class: "sec", onclick: removeLastDrawing }, "Remove last")),
+        mode === "draw" ? h("div", { class: "sig-actions" }, saveSigBtn, useSigBtn, delSigBtn) : null) : null,
+      h("p", { class: "muted small" }, HINTS[mode]),
+      h("label", { class: "check", for: "flatten" }, flattenBox, " Permanently remove original content under edits (turns edited pages into images)"),
+      h("button", { type: "button", class: "side-tab", id: "compare-btn", title: "Open a big window with the original page next to your edited page", onclick: openCompare }, "Compare")),
+    h("div", { class: "edit-main" }, stage));
+}
+
+// Page jump shared by the sidebar and the compare window.
+function goTo(n) { editPage = Math.max(0, Math.min(pdf.numPages - 1, n)); pageInput.value = editPage + 1; renderEditPage(); }
+
+// Compare: a big window with the original page and the edited page side by side, scrolling together.
+let cmpModal = null;
+function openCompare() {
+  if (cmpModal) return;
+  compare = true;
+  const onKey = (e) => { if (e.key === "Escape") closeCompare(); };
+  const close = h("button", { type: "button", onclick: () => closeCompare() }, "Close");
+  const header = h("div", { class: "cmp-head" },
+    h("strong", null, "Compare: original and your edits"),
+    h("div", { class: "page-nav" },
+      h("button", { type: "button", class: "sec", onclick: () => goTo(editPage - 1) }, "Prev"), pageInput,
+      h("span", { class: "muted" }, `of ${pdf.numPages}`),
+      h("button", { type: "button", class: "sec", onclick: () => goTo(editPage + 1) }, "Next"),
+      h("label", { for: "tzoom" }, "Zoom"), zoomSel), close);
+  const body = h("div", { class: "cmp-body" }, stage);
+  cmpModal = h("div", { class: "cmp-modal", role: "dialog", "aria-modal": "true", "aria-label": "Compare original and edited page" }, header, body);
+  cmpModal._key = onKey;
+  document.addEventListener("keydown", onKey);
+  document.body.classList.add("modal-open");
+  document.body.append(cmpModal);
+  renderEditPage();
+}
+function closeCompare() {
+  if (!cmpModal) return;
+  document.removeEventListener("keydown", cmpModal._key);
+  cmpModal.remove(); cmpModal = null; compare = false;
+  document.body.classList.remove("modal-open");
+  renderShell();
 }
 
 function sampleBg(canvas, out, x, y) {
@@ -643,6 +699,7 @@ function makePatch(canvas, out, left, top, w, hgt) {
 }
 
 function replaceOnPage() {
+  if (!vip) return upgradeNote("Find and replace is a VIP tool.");
   const find = findInput.value;
   if (!find) return say("info", "Type the text to find first.");
   let n = 0;
@@ -658,7 +715,7 @@ async function renderEditPage() {
   stage.replaceChildren(h("p", { class: "muted" }, "Rendering page..."));
   const page = await pdf.getPage(editPage + 1);
   const base = page.getViewport({ scale: 1 });
-  const avail = compare ? Math.max(200, ((stage.clientWidth || root.clientWidth || 900) - 32 - 16) / 2 - 4) : Math.max(280, Math.min(900, (root.clientWidth || 900) - 40));
+  const avail = compare ? Math.max(200, ((stage.clientWidth || root.clientWidth || 900) - 32 - 16) / 2 - 4) : Math.max(280, Math.min(1100, (stage.clientWidth || root.clientWidth || 900) - 48));
   const scale = Math.min(1.6, avail / base.width) * (Number(zoomSel.value) || 1);
   setTarget(null);
   const css = page.getViewport({ scale });
@@ -768,8 +825,18 @@ async function renderEditPage() {
         if (patch.fam || "b" in patch || "i" in patch) f.k = fitFactor(line.width, textW(f, line.size, line.text));
         commitLine();
       } };
-    input.addEventListener("focus", () => { getFmt(); setTarget(lineTarget); });
-    input.addEventListener("input", commitLine);
+    input.addEventListener("focus", () => { getFmt(); setTarget(lineTarget); if (!budget.canSpend(1)) upgradeNote(`You have used all ${budget.limit} free characters of Edit text. VIP has no limit.`); });
+    // Every character deleted, added or spaced is charged once; a paste or a big delete that does not fit is refused whole. Undo/redo and "Reset this page" do not give characters back.
+    let lastVal = input.value;
+    input.readOnly = !budget.canSpend(1);
+    input.addEventListener("input", () => {
+      const cost = stepCost(lastVal, input.value);
+      if (cost && !budget.canSpend(cost)) {
+        input.value = lastVal;
+        return upgradeNote(budget.left > 0 ? `That change needs ${cost} characters but you only have ${budget.left} left. VIP has no limit.` : `You have used all ${budget.limit} free characters of Edit text. VIP has no limit.`);
+      }
+      budget.spend(cost); lastVal = input.value; commitLine();
+    });
     overlay.append(input);
     if (saved) { if (saved.g !== 2) { saved.patch = makePatch(canvas, out, patchBox.left, patchBox.top, patchBox.w, patchBox.h); saved.g = 2; saved.cy = yBot; saved.ch = yTop - yBot; } showPatch(saved.patch); restyle(); }
   }

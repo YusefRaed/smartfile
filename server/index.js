@@ -10,7 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
-import { historyFor, FAILED_HOURS } from './limits.js';
+import { historyFor, FAILED_HOURS, EDITOR, editorUnlimited } from './limits.js';
 import { validateEmail, validatePassword, validateJob, safeEqual, checkSecrets, setupLimit, FEEDBACK_CATEGORIES } from './validators.js';
 
 const { Pool } = pg;
@@ -106,6 +106,24 @@ async function purgeExpiredFiles(){
  const r=await q("UPDATE jobs j SET file_available=FALSE,output_data=NULL FROM users u WHERE u.id=j.user_id AND u.role NOT IN ('vip','admin') AND j.file_available AND j.created_at<NOW()-make_interval(hours=>$1::int)",[historyFor('user').hours]);
  if(r.rowCount)console.log(`History cleanup: removed ${r.rowCount} expired file(s).`);
 }
+// ----- PDF Editor: free "Edit text" allowance (30 characters per period), kept per account so a reload cannot reset it -----
+const FRESH="(edit_chars_since IS NULL"+(EDITOR.resetHours?" OR edit_chars_since<NOW()-make_interval(hours=>"+Number(EDITOR.resetHours)+")":"")+")";
+async function editBudget(user){
+ if(editorUnlimited(user.role))return {unlimited:true,limit:null,used:0,left:null,resets_at:null};
+ const r=await q(`SELECT CASE WHEN ${FRESH} THEN 0 ELSE edit_chars_used END AS used, edit_chars_since FROM users WHERE id=$1`,[user.id]);
+ const used=r.rows[0]?.used||0,since=r.rows[0]?.edit_chars_since;
+ const resets=EDITOR.resetHours&&since&&used>0?new Date(new Date(since).getTime()+EDITOR.resetHours*3600000).toISOString():null;
+ return {unlimited:false,limit:EDITOR.freeChars,used,left:Math.max(0,EDITOR.freeChars-used),resets_at:resets};
+}
+app.get('/api/editor/budget',auth,asyncRoute(async(req,res)=>res.json(await editBudget(req.user))));
+app.post('/api/editor/budget',auth,asyncRoute(async(req,res)=>{
+ if(editorUnlimited(req.user.role))return res.json(await editBudget(req.user));
+ const n=Math.floor(Number(req.body?.chars));
+ if(!(n>=1&&n<=500))return fail(res,400,'Invalid character count.');
+ const r=await q(`UPDATE users SET edit_chars_used=(CASE WHEN ${FRESH} THEN 0 ELSE edit_chars_used END)+$1, edit_chars_since=CASE WHEN ${FRESH} THEN NOW() ELSE edit_chars_since END WHERE id=$2 AND (CASE WHEN ${FRESH} THEN 0 ELSE edit_chars_used END)+$1<=$3 RETURNING id`,[n,req.user.id,EDITOR.freeChars]);
+ if(!r.rowCount)return res.status(409).json({error:'The free editing allowance is used up. VIP has no limit.',...await editBudget(req.user)});
+ res.json(await editBudget(req.user));
+}));
 app.post('/api/jobs',auth,asyncRoute(async(req,res)=>{
  const {file_name,format,size_bytes,operation,options={},output_base64,output_format,download_name,error_message}=req.body;
  const vip=['vip','admin'].includes(req.user.role), max=vip?25:10;

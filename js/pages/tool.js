@@ -73,7 +73,7 @@ async function cropPreview(host, state) {
   const pt = (e) => { const r = canvas.getBoundingClientRect(); return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) }; };
   wrap.addEventListener("pointerdown", (e) => { start = pt(e); wrap.setPointerCapture(e.pointerId); state.frac = { x: start.x, y: start.y, w: 0, h: 0 }; show(); });
   wrap.addEventListener("pointermove", (e) => { if (!start) return; const p = pt(e); state.frac = { x: Math.min(start.x, p.x), y: Math.min(start.y, p.y), w: Math.abs(p.x - start.x), h: Math.abs(p.y - start.y) }; show(); });
-  wrap.addEventListener("pointerup", () => { start = null; });
+  wrap.addEventListener("pointerup", () => { start = null; state.onDraw?.(); });
   host.replaceChildren(h("p", { class: "muted small" }, "Drag on the page to draw the area you want to keep."), wrap);
   show();
 }
@@ -107,11 +107,22 @@ function buildOptions() {
   } else if (tool === "extract_images") {
     optionBox.append(h("p", { class: "muted" }, "Every picture inside the PDF is saved into a ZIP. JPEG pictures are copied exactly as they are (no quality loss). Other pictures are saved as PNG."));
   } else if (tool === "crop") {
-    o.page = 1; o.frac = null; o.apply = "all";
+    // Three ways: one box for every page, one box for the pages you pick, or a different box on each page you set.
+    o.page = 1; o.frac = null; o.apply = "all"; o.boxes = {};
     o.grid = pageGrid({ doc: docA, mode: "select", initial: "none" });
-    const host = h("div", { class: "crop-host" }), pg = stepper({ value: 1, min: 1, max: pagesA, label: "Preview page", onChange: (v) => { o.page = v; o.frac = null; cropPreview(host, o); } });
-    optionBox.append(h("p", { class: "tool-help" }, h("b", null, "1."), " Drag a box on the page to keep that area. ", h("b", null, "2."), " Choose which pages to crop. ", h("b", null, "3."), " Press Crop."), h("div", { class: "tool-field" }, h("label", null, "Showing page ", pg)), host,
-      ...radiosWithGrid("cr-apply", { all: "Crop all pages", one: "Only this page", selected: "Pick pages..." }, "all", o, "apply", o.grid));
+    const host = h("div", { class: "crop-host" }), badges = h("div", { class: "crop-badges", hidden: true });
+    const showBadges = () => {
+      const pages = Object.keys(o.boxes).map(Number).sort((a, b) => a - b);
+      badges.replaceChildren(h("span", { class: "muted small" }, pages.length ? "Pages with their own box:" : "Draw a box, then go to the next page. Each page you draw on keeps its own box."),
+        ...pages.map((p) => h("span", { class: "crop-badge" }, `Page ${p + 1} \u2713`, h("button", { type: "button", "aria-label": `Remove the box on page ${p + 1}`, onclick: () => { delete o.boxes[p]; if (o.page - 1 === p) { o.frac = null; } cropPreview(host, o); showBadges(); } }, "\u2715"))));
+    };
+    o.onDraw = () => { if (o.apply === "each" && o.frac && o.frac.w >= 0.01 && o.frac.h >= 0.01) { o.boxes[o.page - 1] = { ...o.frac }; showBadges(); } };
+    const pg = stepper({ value: 1, min: 1, max: pagesA, label: "Showing page", onChange: (v) => { o.page = v; if (o.apply === "each") o.frac = o.boxes[v - 1] ? { ...o.boxes[v - 1] } : null; cropPreview(host, o); } });
+    const modeSync = () => { o.grid.el.hidden = o.apply !== "pick"; badges.hidden = o.apply !== "each"; if (o.apply === "each") { o.frac = o.boxes[o.page - 1] ? { ...o.boxes[o.page - 1] } : (o.frac && !Object.keys(o.boxes).length ? o.frac : null); o.onDraw(); showBadges(); } cropPreview(host, o); };
+    optionBox.append(h("p", { class: "tool-help" }, h("b", null, "1."), " Choose how to crop. ", h("b", null, "2."), " Drag a box on the page to keep that area. ", h("b", null, "3."), " Press Go."),
+      radios("cr-apply", { all: "Same box on all pages", pick: "Same box on pages I pick", each: "A different box on each page" }, "all", (k) => { o.apply = k; modeSync(); }),
+      h("div", { class: "tool-field" }, h("label", null, "Showing page ", pg)), badges, host, o.grid.el);
+    o.grid.el.hidden = true;
     cropPreview(host, o);
   } else if (tool === "numbers") {
     Object.assign(o, { fmt: "n", pos: "bottom-center", start: 1, size: 11, skipFirst: false, scope: "all" });
@@ -158,10 +169,18 @@ async function run() {
       files = r.files; options = { images: files.length };
       note = `Extracted ${files.length} picture${files.length === 1 ? "" : "s"}.` + (r.skipped ? ` ${r.skipped} could not be extracted (unsupported format).` : "");
     } else if (tool === "crop") {
-      if (!opts.frac || opts.frac.w < 0.01 || opts.frac.h < 0.01) bad("Drag a box on the page first.");
-      const pages = opts.apply === "all" ? Array.from({ length: pagesA }, (_, i) => i) : opts.apply === "one" ? [opts.page - 1] : chosen();
-      single = { blob: await cropPdf(fileA, pages, opts.frac, progress), name: `${stem}-cropped.pdf` }; op = "crop_pdf"; options = { pages: pages.length };
-      note = `Cropped ${pages.length} page${pages.length === 1 ? "" : "s"}.`;
+      const big = (f) => f && f.w >= 0.01 && f.h >= 0.01;
+      let jobs;
+      if (opts.apply === "each") {
+        jobs = Object.entries(opts.boxes).filter(([, f]) => big(f)).map(([p, frac]) => ({ page: Number(p), frac })).sort((a, b) => a.page - b.page);
+        if (!jobs.length) bad("Drag a box on at least one page first.");
+      } else {
+        if (!big(opts.frac)) bad("Drag a box on the page first.");
+        const pages = opts.apply === "all" ? Array.from({ length: pagesA }, (_, i) => i) : chosen();
+        jobs = pages.map((page) => ({ page, frac: opts.frac }));
+      }
+      single = { blob: await cropPdf(fileA, jobs, progress), name: `${stem}-cropped.pdf` }; op = "crop_pdf"; options = { pages: jobs.length };
+      note = `Cropped ${jobs.length} page${jobs.length === 1 ? "" : "s"}${jobs.length < pagesA ? `; the other ${pagesA - jobs.length} stay as they are` : ""}.`;
     } else if (tool === "numbers") {
       const only = opts.scope === "selected" ? chosen() : null;
       if (!(opts.size >= 6) || !Number.isFinite(opts.start)) bad("Check the start number and text size.");

@@ -130,17 +130,18 @@ export async function extractImages(file, stem, progress = noop) {
 }
 
 // ----- crop -----
-// fracs: { x, y, w, h } measured on the displayed page (top-left origin, 0..1). pages: 0-based indexes.
-export async function cropPdf(file, pages, frac, progress = noop) {
+// jobs: [{ page (0-based), frac }]. Each frac is the box drawn on the DISPLAYED page, as fractions 0..1 from its top-left corner.
+// Pages that are not listed stay exactly as they are.
+export async function cropPdf(file, jobs, progress = noop) {
   const L = await pdfLib(), doc = await loadSource(file);
   let done = 0;
-  for (const i of pages) {
+  for (const { page: i, frac } of jobs) {
     const page = doc.getPage(i), b = page.getCropBox();
     const r = cropRect(frac, { x: b.x, y: b.y, w: b.width, h: b.height }, page.getRotation().angle);
-    if (!r) throw new Error("The crop box is too small. Drag a bigger area.");
+    if (!r) throw new Error(`The crop box on page ${i + 1} is too small. Drag a bigger area.`);
     page.setCropBox(r.x, r.y, r.w, r.h);
     page.setMediaBox(r.x, r.y, r.w, r.h);
-    progress({ label: `Cropping page ${i + 1}`, fraction: ++done / pages.length });
+    progress({ label: `Cropping page ${i + 1}`, fraction: ++done / jobs.length });
   }
   return blobOf(await doc.save(), "application/pdf");
 }

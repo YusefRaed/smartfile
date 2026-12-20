@@ -110,3 +110,13 @@ test("rangesFromCuts turns clicked cut marks into file ranges", () => {
 test("numberingPlan can number only the clicked pages", () => {
   assert.deepEqual(numberingPlan(5, { only: [1, 3] }).map((x) => [x.index, x.number]), [[1, 2], [3, 4]]);
 });
+test("cropRect puts the box in the right place on rotated pages", () => {
+  const page = { x: 0, y: 0, w: 600, h: 800 }, quarter = { x: 0, y: 0, w: 0.5, h: 0.5 };
+  const r = (rot) => { const c = cropRect(quarter, page, rot); return [c.x, c.y, c.w, c.h].map(Math.round); };
+  assert.deepEqual(r(0), [0, 400, 300, 400]);
+  assert.deepEqual(r(90), [0, 0, 300, 400]);
+  assert.deepEqual(r(180), [300, 0, 300, 400]);
+  assert.deepEqual(r(270), [300, 400, 300, 400]);
+  const off = cropRect({ x: 0.5, y: 0.5, w: 0.5, h: 0.5 }, { x: 20, y: 30, w: 200, h: 100 }, 0);
+  assert.deepEqual([off.x, off.y, off.w, off.h], [120, 30, 100, 50]);
+});

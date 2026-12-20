@@ -52,3 +52,11 @@ export const PLANS_SEED = [
 export const ACCESS_MINUTES = 30;
 export const REFRESH_DAYS = 7;
 export const ROLE_LABEL = { user: "FREE", vip: "VIP", admin: "ADMIN" };
+
+// PDF Editor rules (the server has the same numbers in server/limits.js; a test checks they agree).
+export const EDITOR = {
+  vipModes: ["draw", "highlight", "underline", "strike", "image", "erase"],
+  vipFeatures: ["find_replace"],
+  freeChars: 30,
+  resetHours: 24,
+};

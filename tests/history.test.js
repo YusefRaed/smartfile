@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { LIMITS } from '../js/config.js';
 import { limitsFor } from '../js/domain.js';
 import { timeLeft, historySummary, planOf } from '../js/historyRules.js';
-import { HISTORY, historyFor, FAILED_HOURS } from '../server/limits.js';
+import { HISTORY, historyFor, FAILED_HOURS, EDITOR as SERVER_EDITOR, editorUnlimited } from '../server/limits.js';
+import { EDITOR } from '../js/config.js';
+import { stepCost, isLockedMode, isUnlimited } from '../js/editBudget.js';
 
 test('free users keep 2 files for 48 hours, VIP keeps 50 with no time limit', () => {
   assert.deepEqual(HISTORY.free, { files: 2, hours: 48 });
@@ -39,4 +41,23 @@ test('timeLeft counts down to the deletion time', () => {
 test('historySummary tells free users about the 48 hour deletion', () => {
   assert.match(historySummary(limitsFor('user')), /last 2 files are kept for 48 hours/);
   assert.match(historySummary(limitsFor('vip')), /last 50 files are kept\./);
+});
+
+test('editor rules: server and browser agree, free users lose the VIP tools', () => {
+  assert.deepEqual(EDITOR, SERVER_EDITOR);
+  assert.equal(EDITOR.freeChars, 30);
+  for (const m of ['draw', 'highlight', 'underline', 'strike', 'image', 'erase']) { assert.equal(isLockedMode('user', m), true, m); assert.equal(isLockedMode('vip', m), false, m); assert.equal(isLockedMode('admin', m), false, m); }
+  for (const m of ['text', 'add']) assert.equal(isLockedMode('user', m), false, m);
+  assert.equal(isUnlimited('vip'), true); assert.equal(editorUnlimited('user'), false);
+});
+test('stepCost counts every deleted and added character, spaces included', () => {
+  assert.equal(stepCost('hello', 'hello'), 0);
+  assert.equal(stepCost('hello', 'hellox'), 1);
+  assert.equal(stepCost('hello', 'hell'), 1);
+  assert.equal(stepCost('hello world', 'hello  world'), 1);
+  assert.equal(stepCost('cat', 'dog'), 6);
+  assert.equal(stepCost('the quick fox', 'the fox'), 6);
+  assert.equal(stepCost('abc', ''), 3);
+  assert.equal(stepCost('', 'pasted text'), 11);
+  assert.equal(stepCost('aXb', 'aYYb'), 3);
 });
