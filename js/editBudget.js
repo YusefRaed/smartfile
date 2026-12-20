@@ -65,23 +65,31 @@ export function stepCost(before, after) {
 }
 
 // The allowance of this account. Undo, redo and "Reset this page" never give characters back.
+// What you see = what the server has confirmed (serverLeft) minus what you typed that the server has not confirmed yet (pending).
+// Server replies can arrive late and out of step with typing, so they must never overwrite what you already used.
 export function createBudget(role) {
   const unlimited = isUnlimited(role);
-  let left = unlimited ? Infinity : EDITOR.freeChars, limit = unlimited ? Infinity : EDITOR.freeChars, resetsAt = null, queue = Promise.resolve();
+  let serverLeft = unlimited ? Infinity : EDITOR.freeChars, limit = serverLeft, pending = 0, resetsAt = null, queue = Promise.resolve();
   const listeners = new Set();
   const emit = () => listeners.forEach((f) => f());
-  const apply = (b) => { if (!b || b.unlimited) return; limit = b.limit; left = b.left; resetsAt = b.resets_at; emit(); };
+  const left = () => (unlimited ? Infinity : Math.max(0, serverLeft - pending));
+  const apply = (b) => { if (!b || b.unlimited) return; limit = b.limit; serverLeft = b.left; resetsAt = b.resets_at; };
   return {
     unlimited,
-    get left() { return left; }, get limit() { return limit; }, get resetsAt() { return resetsAt; },
+    get left() { return left(); }, get limit() { return limit; }, get resetsAt() { return resetsAt; },
     onChange(f) { listeners.add(f); },
-    async load() { if (!unlimited) { try { apply(await apiGet('/editor/budget')); } catch { /* keep the local default */ } } },
+    async load() { if (!unlimited) { try { apply(await apiGet('/editor/budget')); emit(); } catch { /* keep the local default */ } } },
     // true when the step fits; the caller must undo the typing when it returns false
-    canSpend(n) { return unlimited || n <= left; },
+    canSpend(n) { return unlimited || n <= left(); },
     spend(n) {
       if (unlimited || n <= 0) return;
-      left = Math.max(0, left - n); emit();
-      queue = queue.then(() => apiPost('/editor/budget', { chars: n })).then(apply).catch((e) => { if (e?.status === 409) { left = 0; emit(); } });
+      pending += n; emit();
+      queue = queue.then(() => apiPost('/editor/budget', { chars: n }))
+        .then((b) => { pending -= n; apply(b); })
+        .catch((e) => { pending -= n; serverLeft = e?.status === 409 ? 0 : Math.max(0, serverLeft - n); })
+        .finally(emit);
     },
+    // for tests: wait until every spend has been sent
+    settled() { return queue; },
   };
 }

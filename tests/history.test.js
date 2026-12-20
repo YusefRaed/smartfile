@@ -61,3 +61,25 @@ test('stepCost counts every deleted and added character, spaces included', () =>
   assert.equal(stepCost('', 'pasted text'), 11);
   assert.equal(stepCost('aXb', 'aYYb'), 3);
 });
+
+test('the character counter only goes down while you type, even when server replies are slow', async () => {
+  const { createBudget } = await import('../js/editBudget.js');
+  let used = 0;
+  globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  globalThis.fetch = async (url, opts) => {
+    await new Promise((r) => setTimeout(r, 5));
+    const n = JSON.parse(opts.body).chars;
+    if (used + n > 30) return { ok: false, status: 409, headers: { get: () => 'application/json' }, json: async () => ({ error: 'used up' }) };
+    used += n;
+    return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ unlimited: false, limit: 30, used, left: 30 - used, resets_at: null }) };
+  };
+  const b = createBudget('user');
+  const seen = [];
+  b.onChange(() => seen.push(b.left));
+  for (let i = 0; i < 27; i++) b.spend(1); // typing 27 characters quickly
+  await b.settled();
+  assert.equal(b.left, 3);
+  for (let i = 1; i < seen.length; i++) assert.ok(seen[i] <= seen[i - 1], `counter went up: ${seen[i - 1]} -> ${seen[i]}`);
+  assert.equal(b.canSpend(3), true); assert.equal(b.canSpend(4), false);
+  assert.equal(createBudget('vip').canSpend(100000), true);
+});
