@@ -191,6 +191,24 @@ export async function applyWatermark(bytes, wm) {
 
 // ---------- Text editor export ----------
 // byPage: { [pageIndex]: [ {type:"cover", x,y,w,h,color:[r,g,b]} | {type:"text", x,y,size,text,color:[r,g,b]} ] } in PDF points.
+function readMarksFromPage(page) {
+  try {
+    const v = page.node.lookup(PDFLib.PDFName.of("SFEdits"));
+    const txt = v?.decodeText?.();
+    const list = txt ? JSON.parse(txt) : [];
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+const markDocs = new WeakMap();
+// The covered-area marks of one page of a file (empty for files SmartFile did not edit).
+export async function readEditMarks(bytes, pageIndex) {
+  await loadScript("pdf-lib.min.js");
+  if (!markDocs.has(bytes)) { try { markDocs.set(bytes, await PDFLib.PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true })); } catch { markDocs.set(bytes, false); } }
+  const doc = markDocs.get(bytes);
+  const page = doc ? doc.getPages()[pageIndex] : null;
+  return page ? readMarksFromPage(page) : [];
+}
+
 export async function applyEdits(bytes, byPage, { flatten = false, progress = () => {} } = {}) {
   await loadScript("pdf-lib.min.js");
   const { PDFDocument, StandardFonts, rgb } = PDFLib;
@@ -210,6 +228,15 @@ export async function applyEdits(bytes, byPage, { flatten = false, progress = ()
     if (!page || !ops.length) continue;
     touched.push(idx);
     progress({ label: `Applying edits to page ${idx + 1}` });
+    // Remember which areas now hide older text (see dropCoveredText in pdfLogic.js), so the file can be edited again cleanly.
+    {
+      const marks = readMarksFromPage(page), texts = ops.filter((x) => x.type === "text" && x.text);
+      for (const c of ops.filter((x) => x.type === "cover")) {
+        const ts = texts.filter((t) => t.x >= c.x - 3 && t.x <= c.x + c.w + 3 && t.y >= c.y - 3 && t.y <= c.y + c.h + 3).map((t) => String(t.text).slice(0, 200));
+        marks.push([Math.round(c.x * 10) / 10, Math.round(c.y * 10) / 10, Math.round(c.w * 10) / 10, Math.round(c.h * 10) / 10, ts]);
+      }
+      try { page.node.set(PDFLib.PDFName.of("SFEdits"), PDFLib.PDFHexString.fromText(JSON.stringify(marks.slice(-300)))); } catch { /* the marks are optional */ }
+    }
     for (const o of ops.filter((x) => x.type === "cover")) {
       let drawn = false;
       if (o.png) {

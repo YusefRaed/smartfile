@@ -209,3 +209,25 @@ export function samplesToRgba(info, data) {
 }
 
 export const imageExt = (mime) => (mime === "image/jpeg" ? "jpg" : "png");
+
+// ----- text that an earlier edit covered -----
+// When SmartFile edits a line it paints over the old text and draws the new text on top, so the old text is still inside the file.
+// applyEdits records each covered rectangle with the text that now sits on it: marks = [[x, y, w, h, [newTexts]], ...] (PDF units).
+// When the file is opened again, this drops the hidden old text so only what you can see is editable.
+export function dropCoveredText(items, marks) {
+  const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+  let list = items.slice();
+  for (let m = (marks || []).length - 1; m >= 0; m--) {
+    const [x, y, w, h, ts = []] = marks[m];
+    const inside = (it) => it.transform && it.transform[4] >= x - 3 && it.transform[4] <= x + w + 3 && it.transform[5] >= y - 3 && it.transform[5] <= y + h + 3;
+    const idx = [];
+    list.forEach((it, i) => { if (inside(it) && norm(it.str) !== "") idx.push(i); });
+    if (!idx.length) continue;
+    if (!ts.length) { list = list.filter((_, i) => !idx.includes(i)); continue; }
+    const keep = new Set();
+    for (const t of ts.map(norm)) { const i = idx.find((k) => !keep.has(k) && norm(list[k].str) === t); if (i !== undefined) keep.add(i); }
+    if (!keep.size) continue; // the new text was not recognised: leave this area alone rather than lose text
+    list = list.filter((_, i) => !idx.includes(i) || keep.has(i));
+  }
+  return list;
+}

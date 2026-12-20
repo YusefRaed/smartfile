@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rangesFromCuts, planFromRanges, parseRanges, splitPlan, pickPages, partFileName, cleanStem, formatPageNumber, numberingPlan, viewToPage, placeNumber, cropRect, diffText, pixelDiff, unpredict, samplesToRgba } from "../js/pdfLogic.js";
+import { dropCoveredText, rangesFromCuts, planFromRanges, parseRanges, splitPlan, pickPages, partFileName, cleanStem, formatPageNumber, numberingPlan, viewToPage, placeNumber, cropRect, diffText, pixelDiff, unpredict, samplesToRgba } from "../js/pdfLogic.js";
 
 test("parseRanges reads pages, ranges, open ends and 'all'", () => {
   assert.deepEqual(parseRanges("1-5, 6-10, 11-20", 20).ranges, [{ from: 1, to: 5 }, { from: 6, to: 10 }, { from: 11, to: 20 }]);
@@ -119,4 +119,19 @@ test("cropRect puts the box in the right place on rotated pages", () => {
   assert.deepEqual(r(270), [300, 400, 300, 400]);
   const off = cropRect({ x: 0.5, y: 0.5, w: 0.5, h: 0.5 }, { x: 20, y: 30, w: 200, h: 100 }, 0);
   assert.deepEqual([off.x, off.y, off.w, off.h], [120, 30, 100, 50]);
+});
+test("dropCoveredText removes old text hidden under an earlier edit and keeps what you can see", () => {
+  const it = (str, x, y) => ({ str, transform: [1, 0, 0, 1, x, y] });
+  const old = it("JPG to PDF is not in this", 50, 700), shown = it("JPG to PDF is not in thi youssef", 50, 700), other = it("Next line", 50, 680);
+  const out = dropCoveredText([old, other, shown], [[48, 695, 300, 14, ["JPG to PDF is not in thi youssef"]]]);
+  assert.deepEqual(out.map((x) => x.str), ["Next line", "JPG to PDF is not in thi youssef"]);
+  // a deleted line (no new text) removes everything under the patch
+  assert.deepEqual(dropCoveredText([old, other], [[48, 695, 300, 14, []]]).map((x) => x.str), ["Next line"]);
+  // a second edit on the same line: only the newest text stays
+  const second = it("second version", 50, 700);
+  const twice = dropCoveredText([old, shown, second], [[48, 695, 300, 14, ["JPG to PDF is not in thi youssef"]], [48, 695, 300, 14, ["second version"]]]);
+  assert.deepEqual(twice.map((x) => x.str), ["second version"]);
+  // unknown new text: leave the page alone
+  assert.equal(dropCoveredText([old, other], [[48, 695, 300, 14, ["something else"]]]).length, 2);
+  assert.equal(dropCoveredText([old], []).length, 1);
 });

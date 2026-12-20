@@ -10,7 +10,8 @@ import { isLockedMode, modeFeature, stepCost, createBudget, isUnlimited } from "
 import { validateFile, openPdf, pdfjs } from "../processing.js";
 import { takeHandoff } from "../handoff.js";
 import { createLanePages, totalPages, flatPages, movePageAcross, rotateLanePage, duplicateLanePage, removeLanePage, removeLane, lanesChanged, rebuildLanes, luminance, nextKey } from "../pageOps.js";
-import { groupTextLines, exportMerged, applyEdits, applyWatermark, classifyFont, fitFactor, snapToText, imageBoxes, makeSignature, signatureInk, FONT_CSS } from "../pdfTools.js";
+import { dropCoveredText } from "../pdfLogic.js";
+import { readEditMarks, groupTextLines, exportMerged, applyEdits, applyWatermark, classifyFont, fitFactor, snapToText, imageBoxes, makeSignature, signatureInk, FONT_CSS } from "../pdfTools.js";
 
 const user = await initPage({ access: "user" });
 const { limits } = await me(user);
@@ -746,7 +747,9 @@ async function renderEditPage() {
   if (mine !== renderSeq) return;
   const st = stateFor(false);
   const pos = (x, y) => css.convertToViewportPoint(x, y);
-  const textLines = groupTextLines(content.items);
+  const marks = await readEditMarks(bytes, editPage);
+  if (mine !== renderSeq) return;
+  const textLines = groupTextLines(dropCoveredText(content.items, marks));
   const gfx = sv("svg", { class: "gfx", width: css.width, height: css.height });
   overlay.append(gfx);
 
